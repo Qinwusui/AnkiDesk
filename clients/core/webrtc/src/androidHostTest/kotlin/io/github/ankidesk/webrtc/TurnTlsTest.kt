@@ -2,6 +2,7 @@ package io.github.ankidesk.webrtc
 
 import io.github.ankidesk.domain.session.IceServerConfig
 import java.io.DataInputStream
+import java.net.BindException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -11,6 +12,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 class TurnTlsTest {
     private val localhost = InetAddress.getByName("127.0.0.1")
@@ -54,7 +57,17 @@ class TurnTlsTest {
             }
         }
         assertTrue(port > 0)
-        ServerSocket(port, 1, localhost).close()
+        // On Linux close() can return before the thread blocked in accept() releases the port.
+        val start = TimeSource.Monotonic.markNow()
+        while (true) {
+            try {
+                ServerSocket(port, 1, localhost).close()
+                break
+            } catch (busy: BindException) {
+                if (start.elapsedNow() >= 2.seconds) throw busy
+                Thread.sleep(10)
+            }
+        }
     }
 
     @Test
