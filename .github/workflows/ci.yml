@@ -24,6 +24,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Only release version tags on main
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
       - name: Check source boundaries and pinned Gradle wrapper
         run: |
           python3 -B scripts/ci/check-public.py
@@ -187,40 +193,149 @@ jobs:
         shell: pwsh
         run: ./scripts/ci/windows.ps1
 
-  release:
-    name: Prepare draft release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
-    needs: [server, android, macos, windows]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
+  desktop:
+    name: Package ${{ matrix.platform }} (${{ matrix.arch }})
+    if: github.event_name != 'pull_request'
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            arch: arm64
+          - platform: windows
+            arch: x64
+    # Both native packagers run on Apple Silicon. Windows also has an independent MSVC job.
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
-      # The only write-capable job does not check out or execute repository code.
-      - name: Require an existing version tag
-        env:
-          TAG: ${{ github.ref_name }}
-        run: '[[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: server-linux
-          path: dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.3.0
+        with:
+          python-version: '3.14'
+      - name: Install pinned build tools
+        run: |
+          python3 -m pip install --only-binary=:all: --no-deps --require-hashes -r scripts/ci/desktop-tools.txt
+      - name: Build and verify the installer and portable ZIP
+        run: bash scripts/ci/desktop-package.sh "${{ matrix.platform }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/${{ matrix.platform }}/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  sign-android:
+    name: Sign Android ARM64 APK
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    needs: android
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 10
+    # This job neither checks out the project nor executes its Gradle plugins with signing secrets.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
         with:
           name: android-arm64-unsigned
-          path: dist
-      - name: Check inventory, hash assets and create draft
-        working-directory: dist
+          path: unsigned
+      - name: Check signing tools
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            sdkmanager 'build-tools;36.0.0'
+          fi
+      - name: Sign with the community key or an explicitly temporary test identity
+        env:
+          KEYSTORE_B64: ${{ secrets.ANKIDESK_COMMUNITY_KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.ANKIDESK_COMMUNITY_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.ANKIDESK_COMMUNITY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANKIDESK_COMMUNITY_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          keydir=$(mktemp -d "$RUNNER_TEMP/sign.XXXXXXXX")
+          trap 'rm -rf -- "$keydir"' EXIT
+          ks="$keydir/community.jks"
+          mkdir -p signed
+          if [[ -z $KEYSTORE_B64 && -z $KEY_ALIAS && -z $STORE_PASSWORD && -z $KEY_PASSWORD ]]; then
+            if [[ $GITHUB_REF == refs/tags/* ]]; then
+              echo '::error::Version tags require the four ANKIDESK_COMMUNITY signing secrets.'
+              exit 1
+            fi
+            echo '::notice::Disposable signing key. Uninstall a previous test build before installing this APK.'
+            KEY_ALIAS=ci
+            STORE_PASSWORD=$(openssl rand -hex 32)
+            KEY_PASSWORD=$STORE_PASSWORD
+            export STORE_PASSWORD KEY_PASSWORD
+            keytool -genkeypair -keystore "$ks" -storetype JKS -alias "$KEY_ALIAS" -keyalg RSA -keysize 3072 \
+              -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD -dname 'CN=AnkiDesk CI Test' -validity 365
+            apk=AnkiDesk-android-arm64-test.apk
+          elif [[ -n $KEYSTORE_B64 && -n $KEY_ALIAS && -n $STORE_PASSWORD && -n $KEY_PASSWORD ]]; then
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$ks"
+            apk=AnkiDesk-android-arm64.apk
+          else
+            echo '::error::Incomplete ANKIDESK_COMMUNITY signing configuration.'
+            exit 1
+          fi
+          unset KEYSTORE_B64
+          "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD --v4-signing-enabled false --out "signed/$apk" unsigned/ankidesk-android-arm64-unsigned.apk
+          unset STORE_PASSWORD KEY_PASSWORD KEY_ALIAS
+          "$tools/apksigner" verify --verbose --print-certs "signed/$apk"
+          "$tools/zipalign" -c -P 16 4 "signed/$apk"
+          (cd signed && sha256sum "$apk" > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-arm64
+          path: signed/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    name: Publish versioned release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    needs: [server, sign-android, macos, windows, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    # No checkout or repository scripts in the write-capable job.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          path: packages
+          pattern: '{android-arm64,macos-arm64,windows-x64,server-linux}'
+      - name: Verify all seven binaries and publish checksums
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          assets=(ankidesk-android-arm64-unsigned.apk ankidesk-server-linux-amd64.tar.gz ankidesk-server-linux-arm64.tar.gz)
-          for asset in "${assets[@]}"; do [[ -s $asset && ! -L $asset ]]; done
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
+          mkdir dist
+          for dir in android-arm64 macos-arm64 windows-x64; do
+            (cd "packages/$dir" && sha256sum -c SHA256SUMS)
+          done
+          inputs=(android-arm64/AnkiDesk-android-arm64.apk
+                  macos-arm64/AnkiDesk-macos-arm64.{zip,dmg}
+                  windows-x64/AnkiDesk-windows-x64.{zip,exe}
+                  server-linux/ankidesk-server-linux-{amd64,arm64}.tar.gz)
+          for file in "${inputs[@]}"; do
+            [[ -s packages/$file && -f packages/$file && ! -L packages/$file ]] || exit 1
+            cp "packages/$file" dist/
+          done
+          cd dist
+          assets=(*)
+          [[ ${#assets[@]} == 7 ]] || exit 1
           sha256sum "${assets[@]}" > SHA256SUMS
           sha256sum -c SHA256SUMS
-          gh release create "$TAG" --verify-tag --draft --title "AnkiDesk $TAG" \
-            --notes 'Community build. The Android ARM64 candidate is unsigned, has no live service configured, and requires offline signing.' \
+          flags=(--verify-tag)
+          if [[ $tag == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" --title "AnkiDesk $tag" "${flags[@]}" \
+            --notes 'Community build without a live service. Android is signed; Windows is unsigned and macOS is ad hoc signed, not notarized.' \
             "${assets[@]}" SHA256SUMS

@@ -32,9 +32,27 @@ clients/gradlew -p clients -Parm64Only=true testAndroidHostTest :app:android:ass
 
 在自有开发环境中，可以在构建前设置 `ANKIDESK_BUILD_HOST`（仅主机名）和可选的 `ANKIDESK_BUILD_PORT`（默认 443）。HTTPS 和原生 TURN/TLS 共用该配置。未配置时使用保留的 `.invalid` 域名。**编入应用的地址可从二进制文件中读取**，不要把私有配置或相应构建产物上传到公开仓库。提交前请先检查暂存内容并运行 `scripts/ci/check-public.py`。
 
-## CI/CD
+## CI/CD 与下载
 
-- 向 `main` 推送、提交 PR 或在 Actions 手动运行：执行公开内容检查、凭据扫描、工作流检查、Go 竞态及集成测试、Android 主机单元及界面测试、Android 构建，以及 Windows x64、macOS ARM64 原生测试。
-- 非 PR 构建会保存 Linux AMD64 / ARM64 服务端压缩包和未签名的 Android ARM64 候选 APK，保留 7 天。该 APK 用于检查和离线签名，不能直接安装。正式 `assembleRelease` 仍要求签名。
-- 推送 `vX.Y.Z` 或 `vX.Y.Z-rc.1` 形式的标签时，所有检查通过后才创建包含上述文件及 `SHA256SUMS` 的 GitHub Release **草稿**，由维护者审核后发布。不会自动部署或连接任何现有设备。
-- 桌面安装包依赖预置的媒体库、Qt 和交叉编译工具链，不使用公开 PR 触发的自托管机器。托管 CI 运行桌面测试，不产生 EXE 或 DMG。
+向 `main` 推送后，在 **Actions → CI and delivery → 对应提交 → Artifacts** 下载，保留 7 天。手动运行请选择 `main`。拉取请求只做测试、编译和检查，不上传安装包，也拿不到签名密钥。
+
+| Artifact | 内容 |
+| --- | --- |
+| `windows-x64` | `AnkiDesk-windows-x64.exe` 与便携 ZIP，未做 Authenticode 签名 |
+| `macos-arm64` | `AnkiDesk-macos-arm64.dmg` 与应用 ZIP，临时签名、未公证 |
+| `android-arm64` | 已签名 ARM64 APK。未设置社区签名密钥时为 `AnkiDesk-android-arm64-test.apk`，每次使用独立的临时密钥，不能直接覆盖上次测试包 |
+| `android-arm64-unsigned` | 未签名的候选 APK，供离线签名，不能直接安装 |
+| `server-linux` | Linux AMD64 和 ARM64 服务端压缩包 |
+
+桌面包在 GitHub 托管的 Apple Silicon 构建机上从本次提交生成。Windows 另外在 MSVC 下运行原生测试。下载的构建依赖按 `scripts/ci/desktop.lock.json` 和 `native/ui/qt-arm64.lock.json` 校验，安装包不包含私有服务配置。工作流不会部署到任何设备。
+
+### Android 社区签名
+
+在仓库 **Settings → Secrets and variables → Actions** 中设置以下四项仓库 Secrets。使用**独立的社区版 JKS 密钥**，不要使用内部发行密钥。请安全备份；丢失密钥会影响后续覆盖升级。
+
+- `ANKIDESK_COMMUNITY_KEYSTORE_B64`：JKS 文件的单行 Base64 内容。
+- `ANKIDESK_COMMUNITY_KEY_ALIAS`：密钥别名。
+- `ANKIDESK_COMMUNITY_STORE_PASSWORD`：密钥库密码。
+- `ANKIDESK_COMMUNITY_KEY_PASSWORD`：密钥密码。
+
+只设置部分 Secrets 会导致签名失败。签名在独立任务中进行，不会用带密钥的环境执行 Gradle 或项目脚本。要发布版本，将 `vX.Y.Z` 或 `vX.Y.Z-rc.1` 标签推送到 `main` 上已有的提交。仅在正式社区密钥齐全且所有检查通过后自动发布 GitHub Release，附七个文件和 `SHA256SUMS`；带后缀的版本标记为预发布。普通 `main` 推送不会发布 Release。

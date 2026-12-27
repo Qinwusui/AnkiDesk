@@ -1,0 +1,100 @@
+{
+  "common": {
+    "deps/libsodium-1.0.21.tar.gz": {
+      "sha256": "9e4285c7a419e82dedb0be63a72eea357d6943bc3e28e6735bf600dd4883feaf",
+      "url": "https://download.libsodium.org/libsodium/releases/libsodium-1.0.21.tar.gz"
+    },
+    "deps/curl-8.19.0.tar.xz": {
+      "sha256": "4eb41489790d19e190d7ac7e18e82857cdd68af8f4e66b292ced562d333f11df",
+      "url": "https://curl.se/download/curl-8.19.0.tar.xz"
+    },
+    "deps/qt-licenses/GPL-3.0-only.txt": {
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      "url": "https://cdn.jsdelivr.net/gh/qt/qtbase@v6.8.3/LICENSES/GPL-3.0-only.txt"
+    },
+    "deps/qt-licenses/LGPL-3.0-only.txt": {
+      "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768",
+      "url": "https://cdn.jsdelivr.net/gh/qt/qtbase@v6.8.3/LICENSES/LGPL-3.0-only.txt"
+    },
+    "deps/qt-licenses/nlohmann-json.txt": {
+      "sha256": "46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603",
+      "url": "https://cdn.jsdelivr.net/gh/nlohmann/json@v3.12.0/LICENSE.MIT"
+    },
+    "deps/prefix/include/nlohmann/json.hpp": {
+      "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63",
+      "url": "https://cdn.jsdelivr.net/gh/nlohmann/json@v3.12.0/single_include/nlohmann/json.hpp"
+    },
+    "qt/mac_x64-qtbase.7z": {
+      "sha256": "c4dfc40f1be702eaa08e08cf87a749c44c55e5eb09e46a7933f18ab4b7ca7ac7",
+      "url": "https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/qt.qt6.683.clang_64/6.8.3-0-202503201723qtbase-MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64.7z"
+    }
+  },
+  "macos": {
+    "deps/openssl-4.0.3.tar.gz": {
+      "sha256": "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-4.0.3/openssl-4.0.3.tar.gz"
+    },
+    "qt/mac_x64-qtdeclarative.7z": {
+      "sha256": "9b499244b4feafc9d5ff7cdb2ed8baf8ddbb7e71f6cd828c57707e37c8327beb",
+      "url": "https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/qt.qt6.683.clang_64/6.8.3-0-202503201723qtdeclarative-MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64.7z"
+    },
+    "deps/rtc/webrtc.macos_arm64.tar.gz": {
+      "sha256": "95c9fcbfbacd77ade3dc02749a982c0a6650c1492cc4872b9066792b110f2d05",
+      "url": "https://github.com/shiguredo-webrtc-build/webrtc-build/releases/download/m160.8195.0.1/webrtc.macos_arm64.tar.gz"
+    }
+  },
+  "windows": {
+    "deps/libsodium-1.0.21-mingw.tar.gz": {
+      "sha256": "d784326f8148c4204728169b6f9d929fdc7ecea47e1626278c7fe377cc3770c7",
+      "url": "https://download.libsodium.org/libsodium/releases/libsodium-1.0.21-mingw.tar.gz"
+    },
+    "deps/dc/openssl-3.5.10.tar.gz": {
+      "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
+    },
+    "qt/windows_x86-d3dcompiler_47.7z": {
+      "sha256": "0a3897e9bd71ecbbed618e5d7715838aecb3e7acd277de9cce15de7535b547e4",
+      "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_llvm_mingw/6.8.3-202503201308d3dcompiler_47-x64.7z"
+    },
+    "qt/windows_x86-llvm.7z": {
+      "sha256": "803ece9f666b47083b9f2f3b6c3d6006a048fe7a655e9e54fcf1d8021c4df0db",
+      "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_llvm_mingw/6.8.3-202503201308llvm-mingw-20231128-ucrt-x86_64-runtime.7z"
+    },
+    "qt/windows_x86-opengl32sw.7z": {
+      "sha256": "ade5946130ef62a2f8522802bce4886767132dc5abf24649e00fd637ea80b1a7",
+      "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_llvm_mingw/6.8.3-202503201308opengl32sw-64-mesa_11_2_2-signed_sha256.7z"
+    },
+    "qt/windows_x86-qtbase.7z": {
+      "sha256": "c26bf42dbc7264279e8cd02aae6da2119e21647dc5d25fdbf18436b87889a060",
+      "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_llvm_mingw/6.8.3-202503201308qtbase-Windows-Windows_11_23H2-Clang-Windows-Windows_11_23H2-X86_64.7z"
+    },
+    "qt/windows_x86-qtdeclarative.7z": {
+      "sha256": "c764fc29b7a98a7b448eec01fc0ee1d4fa3905f4123c6e7f9f58403e093ea90c",
+      "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_683/qt6_683/qt.qt6.683.win64_llvm_mingw/6.8.3-202503201308qtdeclarative-Windows-Windows_11_23H2-Clang-Windows-Windows_11_23H2-X86_64.7z"
+    },
+    "deps/dc/validation/src.zip": {
+      "sha256": "237bef682765b9cdc455b705618e2bae9468bb68673ce5c4b1c510dad978beff",
+      "url": "https://github.com/paullouisageneau/libdatachannel/releases/download/v0.25.0/libdatachannel-v0.25.0.zip"
+    },
+    "deps/libvpx-1.17.0.tar.gz": {
+      "sha256": "1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a",
+      "url": "https://codeload.github.com/webmproject/libvpx/tar.gz/refs/tags/v1.17.0"
+    },
+    "cache/openh264-2.7.0.tar.gz": {
+      "sha256": "5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d",
+      "url": "https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0"
+    },
+    "deps/zigmac.whl": {
+      "sha256": "eae7d46746b8e80a4d1a8369b09f7a6aace973ee39207b1b63cfb6bb086e84dc",
+      "url": "https://files.pythonhosted.org/packages/16/a8/6989b2d0f61f6b33ec7f711b48089fc9d1a53787ce657e81b0b941d22f59/ziglang-0.14.1-py3-none-macosx_12_0_arm64.whl"
+    },
+    "deps/makensis.tar.gz": {
+      "sha256": "02605964f5fb05003331867c10cf89dbfa0bf4eeeca7ee397787a4d8084837ac",
+      "url": "https://ghcr.io/v2/homebrew/core/makensis/blobs/sha256:02605964f5fb05003331867c10cf89dbfa0bf4eeeca7ee397787a4d8084837ac"
+    },
+    "deps/sevenzip.tar.gz": {
+      "sha256": "fa89c774500f79f27c4d50c5808f5c71b35343100781a0bceb8229c1f5097398",
+      "url": "https://ghcr.io/v2/homebrew/core/sevenzip/blobs/sha256:fa89c774500f79f27c4d50c5808f5c71b35343100781a0bceb8229c1f5097398"
+    }
+  }
+}

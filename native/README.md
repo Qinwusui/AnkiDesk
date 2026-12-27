@@ -36,7 +36,7 @@ During an authorized control session, tap **触控板：关** in the top toolbar
 
 ## Build prerequisites
 
-Run the following commands from the repository root on a dedicated Apple Silicon build machine. The source and `ANKIDESK_WORK_DIR` must be on the same external volume, separate from the home volume. The workspace needs pre-provisioned `deps/`, `qt/`, `rtc/` and `tmp/` directories. These toolchains and signing materials are not distributed in Git. The hosted workflow tests the UI and portable components without this full toolchain.
+Run the following commands from the repository root on a dedicated Apple Silicon build machine. The source and `ANKIDESK_WORK_DIR` must be on the same external volume, separate from the home volume. The workspace needs pre-provisioned `deps/`, `qt/`, `rtc/` and `tmp/` directories. These toolchains and signing materials are not distributed in Git. On non-PR runs the hosted workflow creates an isolated APFS build volume per platform, checks the dependency digests, runs these same packaging scripts, and uploads only verified output. See `scripts/ci/desktop-package.sh`.
 
 ```sh
 # Agent (lab enables AD_TEST_ORIGIN for isolated backends; preview targets release layout)

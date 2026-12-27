@@ -13,6 +13,8 @@ HOSTS = {
     'local', 'public', 'demo', 'configured-server', '192.0.2.', '192.0.2.18', '192.0.2.123',
     '192.0.2.1', '192.0.2.0', '192.0.2.255', '192.0.2.005', '198.51.100.2', '203.0.113.15',
 }
+# The installer bootstrap can use these additional upstream distribution hosts.
+BUILD_HOSTS = {'cdn.jsdelivr.net', 'curl.se', 'download.libsodium.org', 'files.pythonhosted.org', 'ghcr.io'}
 IP = re.compile(r'(?<![.\d])(?:\d{1,3}\.){3}\d{1,3}(?![.\d])')
 HOST = re.compile(r'\b(?:https?://|wss?://|turns?:|stun:)(?:[^/\s"\'@]*@)?([\w.-]+)', re.I)
 BLOCKED = re.compile(
@@ -40,8 +42,9 @@ def reason(name, data):
     for ip in IP.findall(text):
         if not (ip == '0.0.0.0' or ip.startswith(('127.', '192.0.2.', '198.51.100.', '203.0.113.'))):
             return 'unexpected IP literal'
+    allowed_hosts = HOSTS | BUILD_HOSTS if name in ('scripts/ci/desktop-deps.py', 'scripts/ci/desktop.lock.json') else HOSTS
     for host in HOST.findall(text):
-        if host.lower() not in HOSTS and not host.lower().endswith(('.invalid', '.test', '.example', '.example.org')):
+        if host.lower() not in allowed_hosts and not host.lower().endswith(('.invalid', '.test', '.example', '.example.org')):
             return 'unreviewed network location'
     if name == 'native/endpoint.hpp' and '#define AD_ENDPOINT_HOST "example.invalid"' not in text:
         return 'unexpected default endpoint'

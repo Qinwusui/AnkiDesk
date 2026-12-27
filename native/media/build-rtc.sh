@@ -7,7 +7,9 @@ cd "$(dirname "$0")"
 w=${ANKIDESK_WORK_DIR:?external workspace required}
 [[ $(stat -f '%d' "$w") == $(stat -f '%d' .) && $(stat -f '%d' "$w") != $(stat -f '%d' "$HOME") && ! -L "$w/rtc" ]] || exit 1
 case ${1:-} in mac|win) ;; *) exit 2;; esac
-export PATH="$ANDROID_HOME/cmake/3.31.6/bin:$PATH"
+if [[ -n ${ANDROID_HOME:-} && -x $ANDROID_HOME/cmake/3.31.6/bin/cmake ]]; then
+  export PATH="$ANDROID_HOME/cmake/3.31.6/bin:$PATH"
+fi
 export ZIG_GLOBAL_CACHE_DIR="$w/zig-cache" ZIG_LOCAL_CACHE_DIR="$w/zig-local"
 r=$w/rtc
 mkdir -p "$r"
