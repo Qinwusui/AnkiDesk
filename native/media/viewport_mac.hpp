@@ -24,6 +24,7 @@
     BOOL padEnabled, mousePadContact;
     NSPopUpButton *localDisplays, *remoteDisplays, *shortcutMenu;
     NSTimer *toolbarTimer;
+    NSOpenPanel *filePicker;
     BOOL toolbarExpanded, clipboardAutoOn, userPausedControl, draggingFiles;
     NSTrackingArea *hoverArea;
     std::function<void(unsigned)> chooseDisplays;
@@ -245,27 +246,37 @@
     [self scheduleToolbarCollapse];
 }
 - (void)onSendFile:(id)sender {
-    if (!dropFiles)
+    if (!dropFiles || filePicker || !self.window || self.window.attachedSheet)
         return;
     [self lostFocus:nil];
     NSOpenPanel *panel = [NSOpenPanel openPanel];
+    filePicker = panel;
     panel.canChooseFiles = YES;
     panel.canChooseDirectories = YES;
     panel.allowsMultipleSelection = YES;
     panel.resolvesAliases = NO;
     panel.title = @"选择要发送到远端的文件或文件夹";
     panel.prompt = @"发送";
-    if ([panel runModal] == NSModalResponseOK) {
-        std::vector<std::string> paths;
-        for (NSURL *url in panel.URLs) {
-            if (url.isFileURL && paths.size() < 64)
-                paths.emplace_back(url.fileSystemRepresentation);
+    // The viewer's outer event loop owns the authenticated heartbeat. A nested
+    // runModal here used to stall it for the entire time spent choosing files.
+    __weak ADViewport *weak = self;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        ADViewport *view = weak;
+        if (!view || view->filePicker != panel)
+            return;
+        view->filePicker = nil;
+        if (result == NSModalResponseOK && view->dropFiles && view.window && !view->suspended) {
+            std::vector<std::string> paths;
+            for (NSURL *url in panel.URLs) {
+                if (url.isFileURL && paths.size() < 64)
+                    paths.emplace_back(url.fileSystemRepresentation);
+            }
+            if (!paths.empty())
+                view->dropFiles(paths);
         }
-        if (!paths.empty())
-            dropFiles(paths);
-    }
-    [self.window makeFirstResponder:self];
-    [self scheduleToolbarCollapse];
+        [view.window makeFirstResponder:view];
+        [view scheduleToolbarCollapse];
+    }];
 }
 - (void)onDisconnect:(id)sender {
     if (self.window)
@@ -765,7 +776,7 @@
     [self gainedFocus:nil];
 }
 - (void)engageControl {
-    if (!action || userPausedControl || suspended || !self.window.isKeyWindow || ![self stableMapping])
+    if (!action || filePicker || userPausedControl || suspended || !self.window.isKeyWindow || ![self stableMapping])
         return;
     if (![self.window makeFirstResponder:self])
         return;
@@ -826,6 +837,9 @@
     toolbarTimer = nil;
     pasteFiles = {};
     dropFiles = {};
+    NSOpenPanel *picker = filePicker;
+    filePicker = nil;
+    [picker cancel:nil];
     toggleClipboard = {};
     needsRepair = NO;
     [[NSNotificationCenter defaultCenter] removeObserver:self];

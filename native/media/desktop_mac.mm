@@ -625,6 +625,15 @@ static NSWindow *viewerWindow(DesktopEndpoint *ep) {
 }
 #include "display_session_mac.hpp"
 #include "codec_recovery_mac.hpp"
+// A backgrounded viewer still has a time-critical, one-second peer heartbeat.
+// Avoid App Nap only while the authenticated session runs. Never inhibit user
+// idle sleep, display sleep, screen locking or explicit system sleep.
+struct SessionActivity {
+    id token =
+        [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                                     reason:@"AnkiDesk active remote session"];
+    ~SessionActivity() { [NSProcessInfo.processInfo endActivity:token]; }
+};
 static void run(Json &init) {
     const bool host = init.at("host").get<bool>(), relay = init.at("relay").get<bool>();
     auto sid = init.at("sid").get<std::string>(), local = init.at("local").get<std::string>(),
@@ -752,6 +761,7 @@ static void run(Json &init) {
         proveDesktop(init, [&](const std::string &frame) { send(ep, frame); }, [&] { return receive(ep); });
     if (host)
         require(proof.verified() && open(ep, pc));
+    SessionActivity activity;
     emit({{"op", "verified"}, {"relay", relayed}});
     if (init.at("restartIce").get<bool>()) {
         require(!init.at("mobile").get<bool>());
@@ -1184,8 +1194,16 @@ static void run(Json &init) {
         bool focused = false;
 #endif
         bool holding = false;
+        auto lastIteration = Clock::now();
         while (viable(ep, pc) && ep.viewport.remoteHealthy && (w.visible || w.miniaturized)) {
             @autoreleasepool {
+                auto now = Clock::now();
+                if (now - lastIteration >= 3s)
+                    NSLog(
+                        @"AnkiDesk viewer loop delayed %lld ms",
+                        (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now - lastIteration)
+                            .count());
+                lastIteration = now;
                 consume(ep, pc);
                 if (!pulseTick(ep, pc, holding, [&](bool hold) {
                         [ep.viewport setSuspended:hold || ep->codecSwitching];
@@ -1266,6 +1284,10 @@ static void run(Json &init) {
                                       [&](const auto &msg) { send(ep, msg); });
             }
         }
+        NSLog(@"AnkiDesk viewer end: pulseExpired=%d channel=%ld connection=%ld inputOK=%d visible=%d "
+              @"endpointFailed=%d",
+              int(ep->pulse.expired()), long(ep.channel.readyState), long(pc.connectionState),
+              int(ep.viewport.remoteHealthy), int(w.visible || w.miniaturized), int(ep->failed.load()));
         ep->verified = false;
         [ep.viewport disconnect];
         [ep.video removeRenderer:ep];
@@ -1294,11 +1316,20 @@ int main(int argc, char **argv) {
             try {
                 auto init = command(Clock::now() + 10s);
                 run(init);
-                emit({{"op", "stopped"}});
             } catch (const std::exception &) {
-                std::cerr << "desktop session failed" << std::endl;
-                emit({{"op", "failed"}});
                 status = 3;
+            }
+            // The agent can retire the socket while we are closing the peer.
+            // Never retry a failed status write with a second write to the
+            // same dead socket: that exception escaped main and aborted.
+            if (agentAlive()) {
+                if (status)
+                    std::cerr << "desktop session failed" << std::endl;
+                try {
+                    emit({{"op", status ? "failed" : "stopped"}});
+                } catch (const std::exception &) {
+                    status = 4;
+                }
             }
         }
         RTCCleanupSSL();
