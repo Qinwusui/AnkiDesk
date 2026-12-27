@@ -17,8 +17,8 @@ from mac_signing import XCRUN, developer_team, validate_ticket, verify_bundle, v
 
 ROOT = Path(__file__).resolve().parents[2]
 SCOPES = ('native', 'scripts/macos', 'scripts/windows')
-MAC = 'AnkiDesk-Community-Preview-macos-arm64'
-WIN = 'AnkiDesk-Community-Preview-windows-x64'
+MAC = 'AnkiDesk-macos-arm64'
+WIN = 'AnkiDesk-windows-x64'
 EXPECTED = {'macos': (MAC+'.zip', MAC+'.dmg'), 'windows': (WIN+'.zip', WIN+'.exe')}
 RENAME_EXCL = 0x4
 
@@ -157,7 +157,7 @@ def build(args):
                 subprocess.run([snapshot/'scripts'/label/'package.sh', package], check=True, cwd=snapshot, env=private)
                 digests = checksums(package, EXPECTED[label])
                 if team and label == 'macos':
-                    app = package/'AnkiDesk Community Preview.app'
+                    app = package/'AnkiDesk.app'
                     dmg = package/(MAC+'.dmg')
                     verify_bundle(app, team)
                     verify_signature(dmg, team)

@@ -190,7 +190,7 @@ int ad::tray(State &state, std::function<void()> work) {
         if (!owner.item.button)
             return 2;
         owner.item.button.title = @"AD";
-        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"AnkiDesk Native"];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"AnkiDesk"];
         owner.status = [menu addItemWithTitle:@"正在登录" action:nil keyEquivalent:@""];
         [menu addItem:[NSMenuItem separatorItem]];
         if (state.frontend)

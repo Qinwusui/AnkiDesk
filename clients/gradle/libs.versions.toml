@@ -1,4 +1,5 @@
 [versions]
+compose-android = "1.12.1"
 kotlin = "2.4.21"
 compose-multiplatform = "1.12.2"
 agp = "9.3.3"
@@ -55,8 +56,12 @@ androidx-sqlite-bundled = { module = "androidx.sqlite:sqlite-bundled", version.r
 ksp-gradle-plugin = { module = "com.google.devtools.ksp:symbol-processing-gradle-plugin", version.ref = "ksp" }
 room3-gradle-plugin = { module = "androidx.room3:room3-gradle-plugin", version.ref = "room3" }
 roborazzi-gradle-plugin = { module = "io.github.takahirom.roborazzi:roborazzi-gradle-plugin", version.ref = "roborazzi" }
-roborazzi-compose-desktop = { module = "io.github.takahirom.roborazzi:roborazzi-compose-desktop", version.ref = "roborazzi" }
-compose-ui-test-junit4 = { module = "org.jetbrains.compose.ui:ui-test-junit4", version.ref = "compose-multiplatform" }
+roborazzi-core = { module = "io.github.takahirom.roborazzi:roborazzi-core", version.ref = "roborazzi" }
+roborazzi-android = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = "roborazzi" }
+robolectric = { module = "org.robolectric:robolectric", version = "4.16.1" }
+compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4", version.ref = "compose-android" }
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest", version.ref = "compose-android" }
+androidx-sqlite-framework = { module = "androidx.sqlite:sqlite-framework", version.ref = "sqlite" }
 composeunstyled-button = { module = "com.composables:composeunstyled-button", version.ref = "composeunstyled" }
 composeunstyled-textField = { module = "com.composables:composeunstyled-text-field", version.ref = "composeunstyled" }
 composeunstyled-toggleSwitch = { module = "com.composables:composeunstyled-toggle-switch", version.ref = "composeunstyled" }

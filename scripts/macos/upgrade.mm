@@ -17,10 +17,10 @@
 
 namespace offline {
 namespace fs = std::filesystem;
-constexpr char appName[] = "AnkiDesk Community Preview.app";
+constexpr char appName[] = "AnkiDesk.app";
 enum class Version { absent, previous, current };
 enum class Action { upgrade, rollback };
-void require(bool ok, const char *reason = "程序内容与已核验的预览版不一致。请保留原件并检查来源。") {
+void require(bool ok, const char *reason = "程序内容与已核验的版本不一致。请保留原件并检查来源。") {
     if (!ok)
         throw std::runtime_error(reason);
 }
@@ -177,7 +177,7 @@ Plan review(const fs::path &folder) {
     if (live.version == Version::previous && rollback.version != Version::previous)
         return {live, rollback, Action::upgrade};
     require(live.version == Version::current && rollback.version == Version::previous,
-            "没有可切换的程序备份。首次安装请将预览应用拖入应用程序文件夹。");
+            "没有可切换的程序备份。首次安装请将应用拖入应用程序文件夹。");
     return {live, rollback, Action::rollback};
 }
 // The menu-bar app can be hidden. Check the five known local binaries as
@@ -188,7 +188,7 @@ void ensureIdle(const fs::path &image) {
         pid_t holders[16]{};
         int bytes = proc_listpidspath(PROC_UID_ONLY, getuid(), file.c_str(), PROC_LISTPIDSPATH_EXCLUDE_EVTONLY,
                                       holders, sizeof(holders));
-        require(bytes == 0, "程序或工作进程仍在使用。请先从菜单栏退出预览版，稍后重试。");
+        require(bytes == 0, "程序或工作进程仍在使用。请先从菜单栏退出 AnkiDesk，稍后重试。");
     }
 }
 struct Directory {
@@ -250,8 +250,8 @@ void apply(const fs::path &source, const Directory &folder, const Plan &approved
 #ifndef AD_TEST_OFFLINE_INSTALLER
 namespace offline {
 void stopped() {
-    require(![NSRunningApplication runningApplicationsWithBundleIdentifier:@"io.github.ankidesk.native.preview"].count,
-            "请先从菜单栏完整退出 AnkiDesk 预览版，再进行切换。");
+    require(![NSRunningApplication runningApplicationsWithBundleIdentifier:@"io.github.ankidesk.desktop"].count,
+            "请先从菜单栏完整退出 AnkiDesk，再进行切换。");
 }
 fs::path installedFolder() {
     auto home = fs::path(NSHomeDirectory().fileSystemRepresentation);
@@ -262,10 +262,10 @@ fs::path installedFolder() {
             require(errno == ENOENT, "无法检查应用程序文件夹。请检查访问权限。");
             continue;
         }
-        require(chosen.empty(), "存在两份预览程序。请先确认并只保留需要切换的一份。");
+        require(chosen.empty(), "存在两份程序。请先确认并只保留需要切换的一份。");
         chosen = folder;
     }
-    require(!chosen.empty(), "未发现已安装的预览版。首次安装请将预览应用拖到应用程序文件夹。");
+    require(!chosen.empty(), "未发现已安装的 AnkiDesk。首次安装请将应用拖到应用程序文件夹。");
     return chosen;
 }
 bool alert(NSString *title, NSString *details, NSString *action = nil) {
@@ -292,17 +292,17 @@ void interact(const fs::path &source) {
     ensureRunnable(upgrade ? source : folder.path / backupName, system);
     const bool canReturn = runnable(system, minimumSystem(folder.path / appName));
     NSString *message = [NSString stringWithFormat:
-        @"%@\n\n将切换以上预览程序，不更改账号或文件，也不会自动启动。另一份程序将保留在同目录的 %s。%@",
+        @"%@\n\n将切换以上程序，不更改账号或文件，也不会自动启动。另一份程序将保留在同目录的 %s。%@",
         url(folder.path / appName).path, backupName,
         canReturn ? @"再次运行此磁盘映像中的工具可以切回。" : @"备份需要更高版本的 macOS，当前系统无法切回。"];
 
-    NSString *title = [NSString stringWithFormat:@"%@ AnkiDesk 预览版 %s？", upgrade ? @"升级到" : @"还原到",
+    NSString *title = [NSString stringWithFormat:@"%@ AnkiDesk %s？", upgrade ? @"升级到" : @"还原到",
                                                  upgrade ? newVersion : oldVersion];
     if (!alert(title,
                message, upgrade ? @"确认升级" : @"确认还原"))
         return;
     apply(source, folder, plan, stopped, [] {});
-    alert(upgrade ? @"升级已完成" : @"已还原上一版", @"程序签名和文件已复核。请从应用程序文件夹打开预览版。");
+    alert(upgrade ? @"升级已完成" : @"已还原上一版", @"程序签名和文件已复核。请从应用程序文件夹打开 AnkiDesk。");
 }
 } // namespace offline
 int main(int argc, char **argv) {

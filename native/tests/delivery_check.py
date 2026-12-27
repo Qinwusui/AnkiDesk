@@ -69,7 +69,7 @@ if __name__ == '__main__':
                        b'testLoginItem', b'testUpgrade', b'view-input-commit', b'file-fixture-drop-mobile-port', b'file-fixture-drop-port', b'file-attempt ', b'testWindowsAdoption', b'fixture-review-logout', b'upgrade-fixture', b'deviceSeedBase64',
                        b'client-session.json', 'client-session.json'.encode('utf-16le')]:
             reject(lambda: validate_pe('AnkiDesk.exe', app+marker, False))
-        for marker in ('登录时启动到托盘…', 'AnkiDesk Community Preview.lnk', 'TaskbarCreated'):
+        for marker in ('登录时启动到托盘…', 'AnkiDesk.lnk', 'TaskbarCreated'):
             key = marker.encode('utf-16le')
             reject(lambda: validate_pe('AnkiDesk.exe', app.replace(key, bytes(len(key))), False))
         host = 'transfer/AnkiDeskHost.exe'

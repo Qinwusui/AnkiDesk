@@ -10,11 +10,11 @@ BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "AnkiDesk\0"
-      VALUE "FileDescription", "AnkiDesk Community Preview\0"
+      VALUE "FileDescription", "AnkiDesk\0"
       VALUE "FileVersion", "0.2.14\0"
       VALUE "InternalName", "AnkiDesk\0"
       VALUE "OriginalFilename", "AnkiDesk.exe\0"
-      VALUE "ProductName", "AnkiDesk Community Preview\0"
+      VALUE "ProductName", "AnkiDesk\0"
       VALUE "ProductVersion", "0.2.14\0"
     END
   END

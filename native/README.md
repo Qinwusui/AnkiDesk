@@ -1,4 +1,4 @@
-# AnkiDesk Native Desktop Client
+# AnkiDesk · Windows and macOS
 
 macOS (Apple Silicon) and Windows (x64 primary, ARM64 buildable) share a C++20 + Qt Quick native client architecture. Android stays Kotlin (KMP multi-module) and the server stays Go.
 
@@ -74,7 +74,7 @@ bash native/tests/run.sh
 cd server && go test ./...
 ```
 
-`native/tests/check_native.py` enforces that retired desktop JVM modules, Gradle tasks, and packagers stay removed while keeping Android and isolated JVM unit test targets intact.
+`native/tests/check_native.py` enforces that retired desktop JVM modules, Gradle tasks, and packagers stay removed and that mobile tests run against the Android target, not a desktop client.
 
 ### Synthetic video memory check (macOS)
 
@@ -99,4 +99,4 @@ bash scripts/macos/package.sh
 bash scripts/windows/package.sh
 ```
 
-Preview installers are independent of legacy 1.0.x desktop installations and do not auto-import legacy profiles or credentials.
+Installers use `AnkiDesk.app` on macOS and `Programs\AnkiDesk` on Windows. Quit any older installation before switching. Installers do not import legacy JVM profiles or credentials.

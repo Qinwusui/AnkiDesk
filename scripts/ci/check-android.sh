@@ -6,6 +6,7 @@ tools=${ANDROID_HOME:?}/build-tools/36.0.0
 apk=clients/app/android/build/outputs/apk/candidate/android-candidate-unsigned.apk
 metadata=$("$tools/aapt" dump badging "$apk")
 grep -q "^package: name='io.github.ankidesk' " <<<"$metadata"
+grep -Fqx "application-label:'AnkiDesk'" <<<"$metadata"
 grep -qx "native-code: 'arm64-v8a'" <<<"$metadata"
 if grep -q 'application-debuggable' <<<"$metadata"; then exit 1; fi
 manifest=$("$tools/aapt" dump xmltree "$apk" AndroidManifest.xml)

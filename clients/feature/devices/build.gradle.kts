@@ -10,9 +10,12 @@ kotlin {
             api(project(":ui:mvi"))
             implementation(project(":ui:designsystem"))
         }
-        jvmTest.dependencies {
-            implementation(compose.desktop.currentOs)
-            implementation(libs.compose.ui.test.junit4)
+        named("androidHostTest") {
+            dependencies {
+                implementation(libs.robolectric)
+                implementation(libs.compose.ui.test.manifest)
+                implementation(libs.compose.ui.test.junit4)
+            }
         }
         commonTest.dependencies {
             implementation(libs.kotlinx.coroutines.test)

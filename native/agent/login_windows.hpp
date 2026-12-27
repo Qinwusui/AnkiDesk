@@ -10,8 +10,8 @@
 
 namespace ad::login {
 namespace fs = std::filesystem;
-constexpr auto shortcutName = L"AnkiDesk Community Preview.lnk";
-constexpr auto description = L"AnkiDesk Community Preview (io.github.ankidesk.native.preview)";
+constexpr auto shortcutName = L"AnkiDesk.lnk";
+constexpr auto description = L"AnkiDesk";
 constexpr auto argument = L"--login-item";
 inline bool ordinary(const fs::path &path, bool directory) {
     DWORD a = GetFileAttributesW(path.c_str());
@@ -145,7 +145,7 @@ inline Settings settings() {
     auto base = known(FOLDERID_LocalAppData);
     if (base.empty())
         return {};
-    auto install = base / L"Programs" / L"AnkiDesk Community Preview";
+    auto install = base / L"Programs" / L"AnkiDesk";
     auto exe = install / L"AnkiDesk.exe";
     std::array<wchar_t, MAX_PATH> actual{};
     auto n = GetModuleFileNameW(nullptr, actual.data(), DWORD(actual.size()));

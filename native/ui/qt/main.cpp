@@ -681,7 +681,8 @@ int main(int argc, char **argv) {
 #endif
     QGuiApplication app(argc, argv);
     auto gui = started.elapsed();
-    app.setApplicationName("AnkiDesk Native");
+    app.setOrganizationName("io.github.ankidesk");
+    app.setApplicationName("AnkiDesk");
     Bridge bridge;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("bridge", &bridge);

@@ -12,6 +12,7 @@ import io.github.ankidesk.domain.auth.AccountUser
 import io.github.ankidesk.domain.auth.AnkiException
 import io.github.ankidesk.domain.auth.LogoutUseCase
 import io.github.ankidesk.domain.device.Device
+import io.github.ankidesk.domain.device.DevicePlatform
 import io.github.ankidesk.domain.device.EnsureCurrentDeviceUseCase
 import io.github.ankidesk.domain.device.HeartbeatDeviceUseCase
 import io.github.ankidesk.domain.device.ObserveDevicesUseCase
@@ -41,6 +42,15 @@ internal fun validRemark(text: String): Boolean =
 enum class DevicesViewMode {
     List,
     Cards,
+}
+
+// Normalize only old auto-generated PC names, not editable local remarks or custom names.
+internal fun Device.withCurrentAppName(): Device {
+    if (platform != DevicePlatform.MacOs && platform != DevicePlatform.Windows) return this
+    return when (name) {
+        "AnkiDesk Native", "AnkiDesk Native Preview", "AnkiDesk Community Preview", "AnkiDesk Preview" -> copy(name = "AnkiDesk")
+        else -> this
+    }
 }
 
 data class DevicesUiState(
@@ -281,7 +291,7 @@ class DevicesStore(
     private suspend fun updateConnectCode(call: suspend () -> Device?) {
         reduce { it.copy(connectCodeBusy = true, issue = null) }
         try {
-            val updated = call()
+            val updated = call()?.withCurrentAppName()
             reduce { state ->
                 if (updated == null) {
                     state.copy(connectCodeBusy = false)
@@ -330,7 +340,8 @@ class DevicesStore(
         if (observerJob == null) {
             observerJob =
                 storeScope.launch {
-                    observeDevices().collect { list ->
+                    observeDevices().collect { devices ->
+                        val list = devices.map { it.withCurrentAppName() }
                         val remarks = remarksFor(list)
                         reduce { state ->
                             val keepSelected = list.firstOrNull { it.id == state.selectedDeviceId }?.id

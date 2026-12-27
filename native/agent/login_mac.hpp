@@ -17,7 +17,7 @@ inline bool loginEvent(NSAppleEventDescriptor *event) {
 #ifndef AD_TEST_ORIGIN
 inline bool installed() {
     auto bundle = NSBundle.mainBundle;
-    if (![bundle.bundleIdentifier isEqualToString:@"io.github.ankidesk.native.preview"] ||
+    if (![bundle.bundleIdentifier isEqualToString:@"io.github.ankidesk.desktop"] ||
         ![bundle.executableURL.lastPathComponent isEqualToString:@"AnkiDesk"])
         return false;
     auto parent = bundle.bundleURL.URLByResolvingSymlinksInPath.URLByDeletingLastPathComponent.path;

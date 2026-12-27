@@ -40,7 +40,7 @@ static void exercise(const fs::path &previous, const fs::path &candidate, const 
         }
     };
     const auto live = root / appName, backup = root / backupName;
-    const auto older = root / "AnkiDesk Community Preview.rollback";
+    const auto older = root / "AnkiDesk.rollback";
     fs::create_directory(older);
     std::ofstream(older / "older-copy") << "retain";
     require(inspect(previous).version == Version::previous && inspect(candidate).version == Version::current);

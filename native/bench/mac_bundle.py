@@ -45,7 +45,7 @@ def make_app(out, identity=None):
     team = developer_team(identity) if identity is not None else None
     w = Path(os.environ['ANKIDESK_WORK_DIR'])
     qt = w/'qt/mac_x64'
-    app = out/'AnkiDesk Community Preview.app'
+    app = out/'AnkiDesk.app'
     c = app/'Contents'
     exe = c/'MacOS'
     res = c/'Resources'
@@ -59,8 +59,8 @@ def make_app(out, identity=None):
     icon = Path(__file__).resolve().parents[2]/'scripts/windows/AnkiDesk.ico'
     make_icon(icon, res/'AnkiDesk.icns')
     with (c/'Info.plist').open('wb') as f:
-        plistlib.dump({'CFBundleExecutable': 'AnkiDesk', 'CFBundleIdentifier': 'io.github.ankidesk.native.preview',
-                       'CFBundleName': 'AnkiDesk Community Preview', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': BUILD,
+        plistlib.dump({'CFBundleExecutable': 'AnkiDesk', 'CFBundleIdentifier': 'io.github.ankidesk.desktop',
+                       'CFBundleName': 'AnkiDesk', 'CFBundleDisplayName': 'AnkiDesk', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': BUILD,
                        'CFBundleIconFile': 'AnkiDesk.icns', 'CFBundleShortVersionString': VERSION, 'LSUIElement': True, 'NSHighResolutionCapable': True,
                        'NSLocalNetworkUsageDescription': 'AnkiDesk uses your local network for confirmed screen viewing and file transfers.',
                        'LSMinimumSystemVersion': MINIMUM}, f)

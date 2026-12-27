@@ -426,7 +426,7 @@ class Window {
     Window() {
         auto instance = GetModuleHandleW(nullptr);
         WNDCLASSW wc{};
-        wc.lpszClassName = L"AnkiDeskNativeView";
+        wc.lpszClassName = L"AnkiDeskView";
         wc.style = CS_DBLCLKS;
         wc.lpfnWndProc = handle;
         wc.hInstance = instance;

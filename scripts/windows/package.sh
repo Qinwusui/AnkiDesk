@@ -16,7 +16,7 @@ trap 'rm -rf -- "$stage"' EXIT
 native/build.sh windows preview
 native/ui/build.sh windows
 native/media/build-windows.sh preview
-archive=AnkiDesk-Community-Preview-windows-x64.zip
+archive=AnkiDesk-windows-x64.zip
 python3 -Bu native/bench/delivery.py "$stage/$archive"
 python3 -Bu scripts/windows/verify-package.py "$stage/$archive"
 installer=${archive%.zip}.exe

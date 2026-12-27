@@ -23,36 +23,30 @@ class NativeBoundary(unittest.TestCase):
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding='utf-8')
 
-    def test_preserves_android_and_host_jvm_test_sources(self):
+    def test_preserves_android_and_host_tests(self):
         self.write('clients/settings.gradle.kts', 'include(":app:android")')
-        self.write('clients/feature/session/build.gradle.kts', '''
-            kotlin { jvm(); sourceSets {
-                jvmTest.dependencies {
-                    implementation(compose.desktop.currentOs)
-                }
-            } }
-        ''')
-        self.write('clients/ui/designsystem/build.gradle.kts', '''
-            named("jvmTest") { dependencies {
-                implementation(compose.desktop.currentOs)
-                implementation(libs.roborazzi.compose.desktop)
-            } }
-        ''')
+        self.write('clients/feature/session/build.gradle.kts', 'android { withHostTest {} }')
+        self.write('clients/feature/session/src/androidHostTest/kotlin/UI.kt', 'import androidx.compose.ui.test.runComposeUiTest')
+        self.write('clients/app/desktop/build/old.bin', '')
         verify(self.root)
 
-    def test_rejects_desktop_dependency_in_android_or_jvm_main(self):
-        for configuration in ('androidMain', 'jvmMain', 'commonMain'):
-            with self.subTest(configuration=configuration):
-                self.write('clients/feature/session/build.gradle.kts', f'''
-                    jvmTest.dependencies {{
-                        implementation(compose.desktop.currentOs)
-                    }}
-                    {configuration}.dependencies {{
-                        implementation(compose.desktop.currentOs)
-                    }}
-                ''')
-                with self.assertRaisesRegex(ValueError, 'outside isolated JVM UI tests'):
+    def test_rejects_even_test_only_desktop_dependencies_and_targets(self):
+        for code in ('kotlin { jvm() }', 'jvm { }', 'implementation(compose.desktop.currentOs)',
+                     'implementation(libs.roborazzi.compose.desktop)', 'named("jvmTest") { }'):
+            with self.subTest(code=code):
+                self.write('clients/feature/session/build.gradle.kts', code)
+                with self.assertRaisesRegex(ValueError, 'Retired desktop Gradle task'):
                     verify(self.root)
+
+    def test_rejects_retired_sources_even_when_not_included_in_gradle(self):
+        for path in ('clients/core/data/src/jvmMain/kotlin/Store.kt', 'clients/ui/app/src/jvmTest/kotlin/Acceptance.kt',
+                     'clients/core/webrtc/src/jvmAndroidMain/kotlin/Video.kt', 'spikes/probe/Test.java',
+                     'clients/ui/app/src/androidHostTest/kotlin/Window.kt'):
+            with self.subTest(path=path):
+                self.write(path, 'import java.awt.Window' if path.endswith('Window.kt') else '')
+                with self.assertRaisesRegex(ValueError, 'desktop source'):
+                    verify(self.root)
+                (self.root/path).unlink()
 
     def test_nested_desktop_task_and_workflow_are_rejected(self):
         self.write('clients/build-logic/src/main/kotlin/bad.gradle.kts', 'kotlin { jvm("desktop") }')

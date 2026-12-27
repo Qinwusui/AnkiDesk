@@ -15,8 +15,6 @@ kotlin {
     }
 
     sourceSets {
-        jvmMain.get().kotlin.srcDir("src/jvmAndroidMain/kotlin")
-        androidMain.get().kotlin.srcDir("src/jvmAndroidMain/kotlin")
         if (providers.gradleProperty("ankidesk.interop").orNull == "true") {
             androidMain.get().kotlin.srcDir("src/fileInterop/kotlin")
             androidMain.get().kotlin.srcDir("src/fileTestStorage/kotlin")
@@ -24,7 +22,6 @@ kotlin {
                 implementation(libs.ktor.client.okhttp)
             }
         }
-        jvmTest.get().kotlin.srcDir("src/fileTestStorage/kotlin")
         commonMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
             api(project(":ui:designsystem"))
@@ -44,8 +41,14 @@ kotlin {
             implementation(libs.androidx.activity.compose)
             implementation(project(":host:android"))
         }
-        jvmTest.dependencies {
-            implementation(libs.kotlinx.coroutines.test)
+        named("androidHostTest") {
+            kotlin.srcDir("src/fileTestStorage/kotlin")
+            kotlin.srcDir(rootDir.resolve("core/database/src/androidHostTestFixtures/kotlin"))
+            dependencies {
+                implementation(libs.robolectric)
+                implementation(libs.androidx.sqlite.framework)
+                implementation(libs.kotlinx.coroutines.test)
+            }
         }
     }
 }

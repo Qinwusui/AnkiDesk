@@ -24,9 +24,9 @@ native/ui/build.sh mac
 native/media/build-mac.sh worker-preview
 native/media/build-mac.sh desktop-preview
 python3 -Bu native/bench/mac_bundle.py "$out" ${sign_args[@]+"${sign_args[@]}"}
-app="$out/AnkiDesk Community Preview.app"
+app="$out/AnkiDesk.app"
 python3 -Bu native/bench/preview_check.py "$app"
-archive=AnkiDesk-Community-Preview-macos-arm64.zip
+archive=AnkiDesk-macos-arm64.zip
 image=${archive%.zip}.dmg
 stage=$(mktemp -d "$w/tmp/dmg-XXXXXXXX")
 mounted=""
@@ -48,7 +48,7 @@ mkdir "$stage/contents"
 assistant="Upgrade AnkiDesk.app"
 python3 -Bu native/bench/mac_upgrade.py "$app" "$stage/contents/$assistant" ${sign_args[@]+"${sign_args[@]}"}
 ln -s /Applications "$stage/contents/Applications"
-hdiutil create -quiet -format UDZO -volname 'AnkiDesk Community Preview' -srcfolder "$stage/contents" "$stage/$image"
+hdiutil create -quiet -format UDZO -volname 'AnkiDesk' -srcfolder "$stage/contents" "$stage/$image"
 if [[ -n "$team" ]]; then
   python3 -B native/bench/mac_signing.py sign-image "$ANKIDESK_MAC_SIGN_IDENTITY" "$stage/$image"
   if [[ -n "$notary_profile" ]]; then

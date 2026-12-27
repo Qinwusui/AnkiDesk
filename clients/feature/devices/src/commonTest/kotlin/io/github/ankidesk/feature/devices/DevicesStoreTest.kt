@@ -89,6 +89,16 @@ private class StubLogoutAuthRepo : AuthRepository {
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class DevicesStoreTest {
     @Test
+    fun normalizesOnlyLegacyDesktopDefaults() {
+        val repo = FakeDevicesRepo()
+        assertEquals("AnkiDesk", repo.mac.copy(name = "AnkiDesk Native").withCurrentAppName().name)
+        assertEquals("AnkiDesk", repo.win.copy(name = "AnkiDesk Community Preview").withCurrentAppName().name)
+        assertEquals(repo.mac, repo.mac.withCurrentAppName())
+        val phone = repo.mac.copy(platform = DevicePlatform.Android, name = "AnkiDesk Native")
+        assertEquals(phone, phone.withCurrentAppName())
+    }
+
+    @Test
     fun deviceRemarksAreLocalAndFollowTheIdAcrossRefreshAndCodeRotation() =
         runTest {
             val repo = FakeDevicesRepo()

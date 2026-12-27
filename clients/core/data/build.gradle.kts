@@ -30,6 +30,13 @@ val generateEndpoint = tasks.register("generateEndpoint") {
 kotlin {
     sourceSets {
         commonMain.get().kotlin.srcDir(generateEndpoint.map { endpointSource.get() })
+        named("androidHostTest") {
+            kotlin.srcDir(rootDir.resolve("core/database/src/androidHostTestFixtures/kotlin"))
+            dependencies {
+                implementation(libs.robolectric)
+                implementation(libs.androidx.sqlite.framework)
+            }
+        }
         commonMain.dependencies {
             api(project(":core:domain"))
             api(project(":core:crypto"))
@@ -39,9 +46,6 @@ kotlin {
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.client.websockets)
             implementation(libs.ktor.serialization.kotlinx.json)
-        }
-        jvmMain.dependencies {
-            implementation(libs.ktor.client.cio)
         }
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)

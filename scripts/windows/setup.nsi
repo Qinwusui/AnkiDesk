@@ -11,14 +11,14 @@ CRCCheck force
   !uninstfinalize '$%ANKIDESK_WINDOWS_UNINSTALL_COMMAND% "%1"' = 0
   !define SIGNING_NOTICE ""
 !else
-  !define SIGNING_NOTICE "此预览包尚未签名。"
+  !define SIGNING_NOTICE "此安装包尚未签名。"
 !endif
 !include "${BUILD}/version.nsh"
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "Win\COM.nsh"
-!define PRODUCT "AnkiDesk Community Preview"
-!define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AnkiDeskCommunityPreview"
+!define PRODUCT "AnkiDesk"
+!define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.ankidesk.desktop"
 !ifdef TEST_SANDBOX
   ; The integration build has a single compile-time, random test directory.
   ; It has no registry, shortcut, profile or normal install path.
@@ -36,16 +36,16 @@ CRCCheck force
 !define TARGET "${ROOT}\${PRODUCT}"
 !define STAGE "${ROOT}\${PRODUCT}.installing"
 Name "${PRODUCT}"
-OutFile "${BUILD}/AnkiDeskPreview.exe"
+OutFile "${BUILD}/AnkiDeskSetup.exe"
 InstallDir "${TARGET}"
 VIProductVersion ${SETUP_VERSION}.0
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileVersion" "${SETUP_VERSION}"
-VIAddVersionKey "FileDescription" "AnkiDesk native x64 preview setup"
+VIAddVersionKey "FileDescription" "AnkiDesk x64 Setup"
 VIAddVersionKey "LegalCopyright" "AnkiDesk"
 !define MUI_ICON "AnkiDesk.ico"
 !define MUI_UNICON "AnkiDesk.ico"
-!define MUI_WELCOMEPAGE_TEXT "${SIGNING_NOTICE}将安装在当前用户的 Programs 目录，不会覆盖正式版、迁移账号或自动启动。$\r$\n$\r$\n升级或还原前请先退出程序。只有受支持且文件完整的预览版可以升级。卸载保留配置；如需清除登录状态，请先在应用中注销。"
+!define MUI_WELCOMEPAGE_TEXT "${SIGNING_NOTICE}将安装在当前用户的 Programs 目录，不会迁移账号或自动启动。$\r$\n$\r$\n升级或还原前请先退出程序。只有受支持且文件完整的版本可以升级。卸载保留配置；如需清除登录状态，请先在应用中注销。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -120,7 +120,7 @@ Function un.RemoveLoginItem
   StrCmpS $3 "--login-item" +1 release
   ${IShellLink::GetDescription} $0 '(.r3,${NSIS_MAX_STRLEN}).r2'
   StrCmp $2 0 +1 release
-  StrCmpS $3 "AnkiDesk Community Preview (io.github.ankidesk.native.preview)" +1 release
+  StrCmpS $3 "AnkiDesk" +1 release
   StrCpy $6 1
   release:
     !insertmacro ComHlpr_SafeRelease $1
@@ -143,7 +143,7 @@ Section "Uninstall"
   IfErrors unsafe
   FileRead $0 $1
   FileClose $0
-  StrCmp $1 "io.github.ankidesk.native.preview/${SETUP_VERSION}" +1 unsafe
+  StrCmp $1 "io.github.ankidesk.desktop/${SETUP_VERSION}" +1 unsafe
   !insertmacro PrepareGuard
   !include "${BUILD}/uninstall.nsh"
   ; An unrecognized or busy rollback copy must never be removed.
@@ -165,6 +165,6 @@ Section "Uninstall"
   unsafe:
     Abort "安装路径已改变，未继续删除。"
   locked:
-    Abort "有文件正在使用，请退出 AnkiDesk 预览版后重试。"
+    Abort "有文件正在使用，请退出 AnkiDesk 后重试。"
   done:
 SectionEnd

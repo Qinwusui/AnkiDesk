@@ -181,7 +181,7 @@ int main() {
         LocalFree(args);
         require(slot == L"live" || slot == L"stage" || slot == L"previous");
         const auto suffix = slot == L"live" ? L"" : slot == L"stage" ? L".installing" : setup::previousSuffix;
-        return inspect(base / (std::wstring(L"AnkiDesk Community Preview") + suffix));
+        return inspect(base / (std::wstring(L"AnkiDesk") + suffix));
     } catch (...) {
         return unsafe;
     }

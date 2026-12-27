@@ -13,9 +13,9 @@ namespace {
 constexpr UINT callback = WM_APP + 17, reopen = WM_APP + 18;
 #ifndef AD_TEST_ORIGIN
 constexpr UINT loginAction = 105;
-constexpr auto trayClass = L"AnkiDesk.Community.Preview";
+constexpr auto trayClass = L"AnkiDesk.Tray";
 #else
-constexpr auto trayClass = L"AnkiDesk.Native.Lab";
+constexpr auto trayClass = L"AnkiDesk.Tray.Lab";
 #endif
 constexpr UINT quitAction = 101, openAction = 102, logoutAction = 103, stopSharingAction = 104;
 struct Tray {
@@ -157,7 +157,7 @@ int ad::tray(State &state, std::function<void()> work) {
     wc.lpfnWndProc = handle;
     wc.lpszClassName = trayClass;
 #ifndef AD_TEST_ORIGIN
-    if (auto other = FindWindowW(trayClass, L"AnkiDesk Native")) {
+    if (auto other = FindWindowW(trayClass, L"AnkiDesk")) {
         DWORD pid = 0;
         GetWindowThreadProcessId(other, &pid);
         HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -175,7 +175,7 @@ int ad::tray(State &state, std::function<void()> work) {
 #endif
     if (!RegisterClassW(&wc))
         return 2;
-    HWND h = CreateWindowW(wc.lpszClassName, L"AnkiDesk Native", 0, 0, 0, 0, 0, nullptr, nullptr,
+    HWND h = CreateWindowW(wc.lpszClassName, L"AnkiDesk", 0, 0, 0, 0, 0, nullptr, nullptr,
                            wc.hInstance, nullptr);
     if (!h)
         return 2;

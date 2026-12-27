@@ -15,7 +15,7 @@ Var SetupMutex
 !endif
 
 !macro SingleInstaller denied
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\AnkiDeskPreviewSetup-152cfa95") p.r0 ?e'
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\AnkiDeskSetup-152cfa95") p.r0 ?e'
   Pop $1
   StrCpy $SetupMutex $0
   StrCmp $SetupMutex 0 ${denied}
@@ -69,7 +69,7 @@ Function .onInit
     Abort
 FunctionEnd
 
-Section "Native preview"
+Section "AnkiDesk"
 !ifndef TEST_SANDBOX
   CreateDirectory "${ROOT}"
 !endif
@@ -135,10 +135,10 @@ Section "Native preview"
 !else
     StrCmp $Operation "fresh" approved
     StrCmp $Operation "upgrade" 0 +3
-    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "确认升级 AnkiDesk 原生预览版？$\r$\n请先退出程序。保留一份已验证的旧程序，再次运行此安装包可还原。账号和文件不变。" IDYES approved
+    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "确认升级 AnkiDesk？$\r$\n请先退出程序。保留一份已验证的旧程序，再次运行此安装包可还原。账号和文件不变。" IDYES approved
     Goto cancelled
     StrCmp $Operation "rollback" 0 +3
-    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "还原到上次安装的原生预览版？$\r$\n当前程序将被移除。只还原程序，不回退账号、设置或文件。" IDYES approved
+    MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "还原到上次安装的 AnkiDesk？$\r$\n当前程序将被移除。只还原程序，不回退账号、设置或文件。" IDYES approved
     Goto cancelled
     MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION "检测到中断的升级。是否恢复已校验的上一个程序目录？不会运行未完成的安装。" IDYES approved
     cancelled:
@@ -165,7 +165,7 @@ Section "Native preview"
     System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\Uninstall.exe", w "$INSTDIR\Uninstall.exe", i 1) i.r0'
     IntCmp $0 0 unsafe
     FileOpen $0 "$INSTDIR\.ankidesk-preview" w
-    FileWrite $0 "io.github.ankidesk.native.preview/${SETUP_VERSION}"
+    FileWrite $0 "io.github.ankidesk.desktop/${SETUP_VERSION}"
     FileClose $0
     IfErrors unsafe
     SetOutPath "${ROOT}"

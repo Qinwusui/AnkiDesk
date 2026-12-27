@@ -9,10 +9,20 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'bench'))
-from desktop_delivery import checksums, environments, freeze_source, publish
+from desktop_delivery import MAC, WIN, checksums, environments, freeze_source, publish
 
 
 class DeliveryBoundary(unittest.TestCase):
+    def test_distribution_names_match_the_installed_application(self):
+        root = Path(__file__).resolve().parents[2]
+        self.assertEqual((MAC, WIN), ('AnkiDesk-macos-arm64', 'AnkiDesk-windows-x64'))
+        for platform, archive in [('macos', MAC), ('windows', WIN)]:
+            self.assertIn(f'archive={archive}.zip', (root/f'scripts/{platform}/package.sh').read_text())
+        self.assertIn('!define PRODUCT "AnkiDesk"', (root/'scripts/windows/setup.nsi').read_text())
+        self.assertIn('L"AnkiDesk.lnk"', (root/'native/agent/login_windows.hpp').read_text())
+        self.assertIn('"AnkiDesk.app"', (root/'scripts/macos/upgrade.mm').read_text())
+        self.assertIn("'CFBundleDisplayName': 'AnkiDesk'", (root/'native/bench/mac_bundle.py').read_text())
+
     def test_preview_never_inherits_signing(self):
         values = {'ANKIDESK_WINDOWS_SIGNER': '/tmp/test-signer', 'ANKIDESK_MAC_SIGN_IDENTITY': 'x',
                   'ANKIDESK_MAC_NOTARY_PROFILE': 'fixture', 'JAVA_HOME': '/tmp/java', 'PYTHONPATH': '/tmp/modules'}

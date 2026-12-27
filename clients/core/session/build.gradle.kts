@@ -13,8 +13,10 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.okio)
         }
-        jvmTest.dependencies {
-            implementation(libs.kotlinx.coroutines.test)
+        named("androidHostTest") {
+            dependencies {
+                implementation(libs.kotlinx.coroutines.test)
+            }
         }
     }
 }

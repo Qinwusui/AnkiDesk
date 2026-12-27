@@ -54,7 +54,7 @@ import io.github.ankidesk.ui.designsystem.AnkiTheme
 /** Platform settings use the same reactive language as the shared shell. */
 val LocalAppChinese = compositionLocalOf { false }
 
-/** Root of the shared UI across desktop and Android. */
+/** Root of the shared mobile UI. */
 @Composable
 fun App(
     graph: AnkiAppGraph = rememberDefaultAnkiAppGraph(),

@@ -5,8 +5,6 @@ plugins {
 
 kotlin {
     sourceSets {
-        jvmMain.get().kotlin.srcDir("src/jvmAndroidMain/kotlin")
-        androidMain.get().kotlin.srcDir("src/jvmAndroidMain/kotlin")
         commonMain.dependencies {
             api(project(":core:domain"))
             implementation(libs.compose.runtime)
@@ -17,8 +15,10 @@ kotlin {
         androidMain.dependencies {
             api(libs.webrtc.android)
         }
-        jvmTest.dependencies {
-            implementation(libs.kotlinx.coroutines.test)
+        named("androidHostTest") {
+            dependencies {
+                implementation(libs.kotlinx.coroutines.test)
+            }
         }
     }
 }

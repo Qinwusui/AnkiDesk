@@ -13,7 +13,7 @@ from mac_signing import developer_team, sign, verify_bundle
 from mac_target import MINIMUM, check_bundle
 from preview_release import BUILD, MAC_BACKUP, MAC_BASE as PREVIOUS, PREDECESSOR, VERSION
 
-APP = 'AnkiDesk Community Preview.app'
+APP = 'AnkiDesk.app'
 UTILITY = 'Upgrade AnkiDesk.app'
 
 
@@ -48,7 +48,7 @@ def build(app, destination, baseline=None, *, identity=None):
             work.stat().st_dev == Path.home().stat().st_dev):
         raise ValueError('expected a new path in the external workspace')
     info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
-    if info['CFBundleIdentifier'] != 'io.github.ankidesk.native.preview' or info['CFBundleShortVersionString'] != VERSION:
+    if info['CFBundleIdentifier'] != 'io.github.ankidesk.desktop' or info['CFBundleShortVersionString'] != VERSION:
         raise ValueError('not a native update candidate')
     if team:
         verify_bundle(app, team)
@@ -86,7 +86,7 @@ def build(app, destination, baseline=None, *, identity=None):
         (c/'Resources').mkdir()
         shutil.copy(binary, c/'MacOS'/binary.name)
         shutil.copy(app/'Contents/Resources/AnkiDesk.icns', c/'Resources/AnkiDesk.icns')
-        props = dict(CFBundleIdentifier='io.github.ankidesk.native.preview.upgrade', CFBundleName='Upgrade AnkiDesk',
+        props = dict(CFBundleIdentifier='io.github.ankidesk.desktop.upgrade', CFBundleName='Upgrade AnkiDesk',
                      CFBundleDisplayName='升级或还原 AnkiDesk', CFBundleIconFile='AnkiDesk.icns', CFBundleExecutable=binary.name,
                      CFBundlePackageType='APPL', CFBundleVersion=BUILD, CFBundleShortVersionString=VERSION, LSMinimumSystemVersion=MINIMUM)
         (c/'Info.plist').write_bytes(plistlib.dumps(props))

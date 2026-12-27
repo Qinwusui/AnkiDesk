@@ -28,7 +28,6 @@ fs::path executableDirectory() {
     return fs::canonical(path.data()).parent_path();
 }
 fs::path profileDirectory() {
-    // Preview profiles are deliberately not shared with any installed client.
 #ifdef _WIN32
     PWSTR raw = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)))
@@ -42,10 +41,11 @@ fs::path profileDirectory() {
     auto base = fs::path(home) / "Library" / "Application Support";
     fs::create_directories(base);
 #endif
+    // Keep signed and development identities separate from each other and from retired clients.
 #if defined(AD_SIGNED_UPGRADE) && !defined(AD_TEST_ORIGIN)
-    auto dir = base / "AnkiDesk Native";
+    auto dir = base / "io.github.ankidesk.desktop.signed";
 #else
-    auto dir = base / "AnkiDesk Community Preview";
+    auto dir = base / "io.github.ankidesk.desktop";
 #endif
     for (auto &path : {dir, dir / "home", dir / "tmp"}) {
         fs::create_directory(path);

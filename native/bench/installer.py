@@ -28,8 +28,8 @@ def guard(folder, script, sandbox, test_previous, signer):
         raise ValueError('alternative uninstaller digests are restricted to the test sandbox')
     version = PREDECESSOR if candidate == PREVIOUS else VERSION
     definitions = dict(candidate=candidate, previous=PREVIOUS, previousUninstaller=test_previous or PREVIOUS_UNINSTALLER,
-                       previousMarker='io.github.ankidesk.native.preview/'+PREDECESSOR,
-                       marker='io.github.ankidesk.native.preview/'+version)
+                       previousMarker='io.github.ankidesk.desktop/'+PREDECESSOR,
+                       marker='io.github.ankidesk.desktop/'+version)
     header = ['#pragma once', 'namespace setup {', f'constexpr size_t fileCount = {len(inventory(False))};']
     for key, value in definitions.items():
         header.append(f'constexpr char {key}[] = {json.dumps(value)};')
@@ -109,7 +109,7 @@ def verify(archive, exe, folder, seven, sandbox, guard_sha):
         for name in z.namelist():
             if hashlib.sha256((folder/name).read_bytes()).digest() != hashlib.sha256(z.read(name)).digest():
                 raise ValueError('Incorrect installed payload: '+name)
-    print('PASS: AnkiDeskPreview.exe extracted, all payload files match native ZIP')
+    print('PASS: AnkiDeskSetup.exe extracted, all payload files match native ZIP')
 
 
 def build(archive, dest, *, sandbox=None, test_previous=None, signer=None):
@@ -147,7 +147,7 @@ def build(archive, dest, *, sandbox=None, test_previous=None, signer=None):
             flags.append('-DDISTRIBUTION_SIGN')
         guard_sha = guard(folder, script, sandbox, test_previous, signer)
         sp.run([nsis/'bin/makensis', '-NOCONFIG', '-V2', '-WX', *flags, '-DBUILD='+temp, script], env=env, check=True)
-        exe = folder/'AnkiDeskPreview.exe'
+        exe = folder/'AnkiDeskSetup.exe'
         if signer is not None:
             windows_signing.sign(signer, exe)
         extracted = folder/'extracted'

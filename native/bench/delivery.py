@@ -100,7 +100,7 @@ def validate_pe(name, data, lab):
             raise ValueError('Preview must not read the source installation')
         if not lab and (b'testLoginItem' in data or b'--login-item' not in data or
                         any(text.encode('utf-16le') not in data for text in
-                            ('登录时启动到托盘…', 'AnkiDesk Community Preview.lnk', 'TaskbarCreated'))):
+                            ('登录时启动到托盘…', 'AnkiDesk.lnk', 'TaskbarCreated'))):
             raise ValueError('Incorrect local login settings or tray integration')
         if b'qt6core.dll' in lower:
             raise ValueError('Qt loaded in Agent')

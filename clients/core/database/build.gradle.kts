@@ -5,6 +5,13 @@ plugins {
 
 kotlin {
     sourceSets {
+        named("androidHostTest") {
+            kotlin.srcDir(rootDir.resolve("core/database/src/androidHostTestFixtures/kotlin"))
+            dependencies {
+                implementation(libs.robolectric)
+                implementation(libs.androidx.sqlite.framework)
+            }
+        }
         commonMain.dependencies {
             api(project(":core:domain"))
             api(libs.androidx.room3.runtime)
@@ -22,7 +29,7 @@ room3 {
 
 dependencies {
     // The Room compiler runs once for every target that exists in this build.
-    listOf("kspAndroid", "kspJvm", "kspIosArm64", "kspIosSimulatorArm64")
+    listOf("kspAndroid", "kspIosArm64", "kspIosSimulatorArm64")
         .filter { configurations.findByName(it) != null }
         .forEach { add(it, libs.androidx.room3.compiler) }
 }

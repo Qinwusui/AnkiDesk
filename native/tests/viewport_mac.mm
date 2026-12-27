@@ -156,6 +156,8 @@ int main() {
                                      keyCode:code];
         };
         auto toggle = [&] { [area keyDown:key(100, 0)]; };
+        // Test the paste callback without reading file URLs from the user's pasteboard.
+        [area setDropFiles:nullptr];
         unsigned pastes = 0;
         [area setFilePaste:[&] {
             ++pastes;

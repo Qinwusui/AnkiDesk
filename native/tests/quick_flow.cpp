@@ -358,8 +358,8 @@ int main(int argc, char **argv) {
     check(findItem("editRemark-phone") && findItem("editRemark-local"), "local and offline devices are editable");
     auto sameName = model;
     sameName["devices"] = QVariantList{
-        QVariantMap{{"id", "local"}, {"name", "AnkiDesk Native"}, {"platform", "macos"}, {"online", true}, {"local", true}},
-        QVariantMap{{"id", "spare"}, {"name", "AnkiDesk Native"}, {"platform", "macos"}, {"online", true},
+        QVariantMap{{"id", "local"}, {"name", "AnkiDesk"}, {"platform", "macos"}, {"online", true}, {"local", true}},
+        QVariantMap{{"id", "spare"}, {"name", "AnkiDesk"}, {"platform", "macos"}, {"online", true},
                     {"local", false}, {"codeSuffix", "0042"}}};
     window->setProperty("snapshot", sameName);
     QTest::qWait(60);
@@ -369,11 +369,11 @@ int main(int argc, char **argv) {
     item("remarkInput")->setProperty("text", "  书房 Mac  ");
     click("saveRemark");
     check(item("deviceName-spare")->property("text") == "书房 Mac" &&
-              item("deviceName-local")->property("text") == "AnkiDesk Native", "remark belongs to one device ID");
+              item("deviceName-local")->property("text") == "AnkiDesk", "remark belongs to one device ID");
     item("query")->setProperty("text", "书房");
     QTest::qWait(60);
     check(list->property("count").toInt() == 1 && findItem("details-spare"), "search by remark");
-    item("query")->setProperty("text", "AnkiDesk Native");
+    item("query")->setProperty("text", "AnkiDesk");
     QTest::qWait(60);
     check(list->property("count").toInt() == 2, "search still includes original device name");
     item("query")->setProperty("text", "");
@@ -387,7 +387,7 @@ int main(int argc, char **argv) {
     otherAccount["remarkScope"] = "second-account";
     window->setProperty("snapshot", otherAccount);
     QTest::qWait(60);
-    check(!findItem("remarkInput") && item("deviceName-spare")->property("text") == "AnkiDesk Native",
+    check(!findItem("remarkInput") && item("deviceName-spare")->property("text") == "AnkiDesk",
           "switching accounts closes editor and hides previous remarks");
     window->setProperty("snapshot", sameName);
     QTest::qWait(60);
@@ -401,7 +401,7 @@ int main(int argc, char **argv) {
     check(item("remarkInput")->property("text") == "书房 Mac", "prefill previous remark");
     item("remarkInput")->setProperty("text", "   ");
     click("saveRemark");
-    check(item("deviceName-spare")->property("text") == "AnkiDesk Native" &&
+    check(item("deviceName-spare")->property("text") == "AnkiDesk" &&
               bridge.readDeviceRemarks("first-account").isEmpty(), "blank restores original name");
     check(!bridge.saveDeviceRemark("first-account", "../other", "bad") &&
               !bridge.saveDeviceRemark("first-account", "spare", "two\nlines"), "reject invalid remarks");

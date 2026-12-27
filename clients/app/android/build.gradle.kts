@@ -61,7 +61,6 @@ android {
     buildTypes.named("debug") {
         if (isolatedInterop.get()) {
             applicationIdSuffix = ".interop"
-            manifestPlaceholders["appLabel"] = "AnkiDesk 测试"
         }
     }
 

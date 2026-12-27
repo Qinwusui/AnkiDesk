@@ -28,10 +28,9 @@ kotlin {
         compileSdk = intVersion("android-compileSdk")
         minSdk = intVersion("android-minSdk")
         compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
-    }
-
-    jvm {
-        compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
+        withHostTest {
+            isIncludeAndroidResources = true
+        }
     }
 
     if (iosTargetsEnabled()) {

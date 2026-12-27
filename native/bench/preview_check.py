@@ -19,7 +19,7 @@ def check(app):
     check_bundle(app)
     with tempfile.TemporaryDirectory(dir=WORK/'tmp', prefix='preview-') as tmp:
         root = Path(tmp)
-        copy = root/'AnkiDesk Community Preview.app'
+        copy = root/'AnkiDesk.app'
         shutil.copytree(app, copy, symlinks=True)
         sp.run(['codesign', '--verify', '--deep', '--strict', copy], check=True)
         env = {'HOME': tmp, 'TMPDIR': tmp+'/', 'PATH': '/usr/bin:/bin', 'LANG': 'en_US.UTF-8'}

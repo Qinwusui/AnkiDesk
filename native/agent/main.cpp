@@ -311,7 +311,7 @@ class Presence {
 #else
         constexpr auto platform = "macos";
 #endif
-        Json body{{"name", cfg.interactive ? "AnkiDesk Native" : "AnkiDesk Agent Lab"},
+        Json body{{"name", "AnkiDesk"},
                   {"platform", platform},
                   {"public_key", keys.base64()}};
         auto response = Json::parse(post(cfg.endpoint, "/v1/devices", body.dump(), token));

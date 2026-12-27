@@ -17,11 +17,13 @@ kotlin {
             implementation(libs.composeunstyled.dialog)
             implementation(libs.composeunstyled.focusRing)
         }
-        named("jvmTest") {
+        named("androidHostTest") {
             dependencies {
-                implementation(compose.desktop.currentOs)
+                implementation(libs.robolectric)
+                implementation(libs.compose.ui.test.manifest)
                 implementation(libs.compose.ui.test.junit4)
-                implementation(libs.roborazzi.compose.desktop)
+                implementation(libs.roborazzi.core)
+                implementation(libs.roborazzi.android)
             }
         }
     }
@@ -29,5 +31,5 @@ kotlin {
 
 // Reference images are kept next to the tests and committed.
 roborazzi {
-    outputDir.set(layout.projectDirectory.dir("src/jvmTest/screenshots"))
+    outputDir.set(layout.projectDirectory.dir("src/androidHostTest/screenshots"))
 }

@@ -15,10 +15,13 @@ kotlin {
             implementation(libs.compose.foundation)
             implementation(libs.compose.ui)
         }
-        jvmTest.dependencies {
-            implementation(libs.kotlinx.coroutines.test)
-            implementation(compose.desktop.currentOs)
-            implementation(libs.compose.ui.test.junit4)
+        named("androidHostTest") {
+            dependencies {
+                implementation(libs.kotlinx.coroutines.test)
+                implementation(libs.robolectric)
+                implementation(libs.compose.ui.test.manifest)
+                implementation(libs.compose.ui.test.junit4)
+            }
         }
     }
 }

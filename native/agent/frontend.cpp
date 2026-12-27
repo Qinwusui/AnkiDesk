@@ -781,6 +781,11 @@ std::string Frontend::snapshot(unsigned serial) {
             auto platform = item.at("platform").get<std::string>();
             if (name.size() > 256 || platform.size() > 32)
                 throw Failure("invalid name");
+            // Older registrations keep the original default until the device re-enrolls.
+            if ((platform == "windows" || platform == "macos") &&
+                (name == "AnkiDesk Native" || name == "AnkiDesk Native Preview" ||
+                 name == "AnkiDesk Community Preview" || name == "AnkiDesk Preview"))
+                name = "AnkiDesk";
             const bool isLocal = item.at("id") == local;
             Json view{{"name", name},
                       {"platform", platform},
