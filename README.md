@@ -34,7 +34,7 @@ clients/gradlew -p clients -Parm64Only=true testAndroidHostTest :app:android:ass
 
 ## CI/CD 与下载
 
-向 `main` 推送后，在 **Actions → CI and delivery → 对应提交 → Artifacts** 下载，保留 7 天。手动运行请选择 `main`。拉取请求只做测试、编译和检查，不上传安装包，也拿不到签名密钥。
+向 `main` 推送后，在 **Actions → CI and delivery → 对应提交 → Artifacts** 下载，保留 7 天。手动运行请选择 `main`。桌面测试与两种打包共用一台 Apple Silicon 构建机。默认使用 `macos-26`，如遇排队超时可在手动运行时改选 `macos-15`。拉取请求只做测试、编译和检查，不上传安装包，也拿不到签名密钥。
 
 | Artifact | 内容 |
 | --- | --- |
