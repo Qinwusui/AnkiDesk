@@ -1,0 +1,20 @@
+# Rules changed from detekt's defaults. Everything else stays at the default.
+naming:
+  FunctionNaming:
+    # Composable functions are named like types.
+    ignoreAnnotated: ['Composable']
+
+style:
+  MaxLineLength:
+    maxLineLength: 140
+  MagicNumber:
+    # Field arithmetic, design tokens, host keycodes, the component gallery and build scripts are numbers by nature.
+    excludes: ['**/crypto/**', '**/designsystem/**', '**/gallery/**', '**/host/**', '**/test/**', '**/*Test/**', '**/*.kts']
+
+complexity:
+  TooManyFunctions:
+    # One object holds the whole field arithmetic.
+    excludes: ['**/crypto/**']
+  LongParameterList:
+    # Composable functions take their configuration as parameters.
+    ignoreAnnotated: ['Composable']

@@ -1,0 +1,211 @@
+package io.github.ankidesk.feature.auth
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import io.github.ankidesk.ui.designsystem.AnkiButton
+import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
+import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiText
+import io.github.ankidesk.ui.designsystem.AnkiTextField
+import io.github.ankidesk.ui.designsystem.AnkiTheme
+
+private val MAX_CARD_WIDTH = 440.dp
+
+@Composable
+fun AuthScreen(
+    store: AuthStore,
+    isZh: Boolean,
+    onToggleLanguage: () -> Unit,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by store.state.collectAsState()
+    val strings = authStrings(isZh)
+
+    LaunchedEffect(isZh) {
+        store.dispatch(AuthIntent.SetLocale(isZh))
+    }
+
+    Column(
+        modifier =
+            modifier
+                .fillMaxSize()
+                .background(AnkiTheme.colors.background)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            AnkiText("AnkiDesk", style = AnkiTheme.typography.title, color = AnkiTheme.colors.primary)
+            TopPreferencesBar(isZh, onToggleLanguage, darkTheme, onToggleTheme)
+        }
+        Spacer(Modifier.height(4.dp))
+        AnkiCard(modifier = Modifier.widthIn(max = MAX_CARD_WIDTH).fillMaxWidth()) {
+            AuthCardBody(state = state, strings = strings, onIntent = store::dispatch)
+        }
+        AnkiText(if (isZh) "你的设备，随时连接。" else "Your devices. Within reach.", color = AnkiTheme.colors.textSecondary)
+    }
+}
+
+@Composable
+private fun TopPreferencesBar(
+    isZh: Boolean,
+    onToggleLanguage: () -> Unit,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.space)) {
+        AnkiButton(
+            text = if (isZh) "EN" else "中文",
+            onClick = onToggleLanguage,
+            variant = AnkiButtonVariant.Secondary,
+        )
+        AnkiButton(
+            text =
+                if (darkTheme) {
+                    if (isZh) "浅色" else "Light"
+                } else {
+                    if (isZh) "深色" else "Dark"
+                },
+            onClick = onToggleTheme,
+            variant = AnkiButtonVariant.Secondary,
+        )
+    }
+}
+
+@Composable
+private fun AuthCardBody(state: AuthUiState, strings: AuthStrings, onIntent: (AuthIntent) -> Unit) {
+    val emailField = rememberTextFieldState(state.email)
+    val passwordField = rememberTextFieldState(state.password)
+    val codeField = rememberTextFieldState(state.verificationCode)
+    BindAuthFields(emailField, passwordField, codeField, onIntent)
+
+    Column(verticalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.spaceMedium)) {
+        AnkiText(strings.title, style = AnkiTheme.typography.title)
+        AnkiText(
+            text = if (state.mode == AuthMode.VerifyEmail) strings.verifyTitle else strings.subtitle,
+            color = AnkiTheme.colors.textSecondary,
+        )
+        if (state.mode != AuthMode.VerifyEmail) {
+            AuthModeTabs(state = state, strings = strings, onIntent = onIntent)
+        }
+        AnkiTextField(
+            state = emailField,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = strings.emailPlaceholder,
+            enabled = !state.busy,
+        )
+        if (state.mode == AuthMode.VerifyEmail) {
+            AnkiTextField(
+                state = codeField,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = strings.codePlaceholder,
+                enabled = !state.busy,
+            )
+        } else {
+            AnkiTextField(
+                state = passwordField,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = strings.passwordPlaceholder,
+                enabled = !state.busy,
+                isPassword = true,
+            )
+        }
+        state.infoMessage?.let { msg -> AnkiText(msg, color = AnkiTheme.colors.primary) }
+        state.errorMessage?.let { msg -> AnkiText(msg, color = AnkiTheme.colors.danger) }
+        AuthSubmitSection(state = state, strings = strings, onIntent = onIntent)
+    }
+}
+
+@Composable
+private fun BindAuthFields(
+    emailField: androidx.compose.foundation.text.input.TextFieldState,
+    passwordField: androidx.compose.foundation.text.input.TextFieldState,
+    codeField: androidx.compose.foundation.text.input.TextFieldState,
+    onIntent: (AuthIntent) -> Unit,
+) {
+    LaunchedEffect(emailField) {
+        snapshotFlow { emailField.text.toString() }.distinctUntilChanged().collect { onIntent(AuthIntent.UpdateEmail(it)) }
+    }
+    LaunchedEffect(passwordField) {
+        snapshotFlow { passwordField.text.toString() }.distinctUntilChanged().collect { onIntent(AuthIntent.UpdatePassword(it)) }
+    }
+    LaunchedEffect(codeField) {
+        snapshotFlow { codeField.text.toString() }.distinctUntilChanged().collect { onIntent(AuthIntent.UpdateCode(it)) }
+    }
+}
+
+@Composable
+private fun AuthModeTabs(state: AuthUiState, strings: AuthStrings, onIntent: (AuthIntent) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.space)) {
+        AnkiButton(
+            text = strings.signInTab,
+            onClick = { onIntent(AuthIntent.SetMode(AuthMode.SignIn)) },
+            modifier = Modifier.weight(1f),
+            enabled = !state.busy,
+            variant = if (state.mode == AuthMode.SignIn) AnkiButtonVariant.Primary else AnkiButtonVariant.Secondary,
+        )
+        AnkiButton(
+            text = strings.signUpTab,
+            onClick = { onIntent(AuthIntent.SetMode(AuthMode.SignUp)) },
+            modifier = Modifier.weight(1f),
+            enabled = !state.busy,
+            variant = if (state.mode == AuthMode.SignUp) AnkiButtonVariant.Primary else AnkiButtonVariant.Secondary,
+        )
+    }
+}
+
+@Composable
+private fun AuthSubmitSection(state: AuthUiState, strings: AuthStrings, onIntent: (AuthIntent) -> Unit) {
+    val actionLabel =
+        when {
+            state.busy -> strings.working
+            state.mode == AuthMode.SignIn -> strings.signInButton
+            state.mode == AuthMode.SignUp -> strings.signUpButton
+            else -> strings.verifyButton
+        }
+    AnkiButton(
+        text = actionLabel,
+        onClick = { onIntent(AuthIntent.Submit) },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = !state.busy,
+    )
+    if (state.mode == AuthMode.VerifyEmail) {
+        AnkiButton(
+            text = strings.backToSignIn,
+            onClick = { onIntent(AuthIntent.SetMode(AuthMode.SignIn)) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !state.busy,
+            variant = AnkiButtonVariant.Secondary,
+        )
+    }
+}

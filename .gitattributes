@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ico binary
+*.jar binary
+*.png binary
+# Context lines in a unified diff start with a literal space, even before tabs.
+*.patch -text whitespace=-space-before-tab

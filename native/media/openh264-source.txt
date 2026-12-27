@@ -1,0 +1,5 @@
+OpenH264 2.7.0 (Cisco Systems and contributors)
+Source: https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0
+Archive SHA-256: 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d
+Built from source for the ARM64 multi-display encoder only. See openh264.txt.
+This build does not include Cisco's distributed binary module.

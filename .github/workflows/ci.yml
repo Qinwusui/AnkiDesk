@@ -1,0 +1,208 @@
+name: CI and delivery
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  source:
+    name: Public source and workflow checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check source boundaries and pinned Gradle wrapper
+        run: |
+          python3 -B scripts/ci/check-public.py
+          python3 -B native/tests/check_native.py
+      - name: Check workflow syntax and scan for credentials
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d)
+          trap 'rm -rf -- "$tools"' EXIT
+          get_tool() {
+            local name=$1
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o "$tools/$name.tgz" "$2"
+            echo "$3  $tools/$name.tgz" | sha256sum -c -
+            tar -xzf "$tools/$name.tgz" -C "$tools" "$name"
+          }
+          get_tool actionlint https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          get_tool gitleaks https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          "$tools/actionlint" -color
+          "$tools/gitleaks" dir --redact=100 --no-banner .
+
+  server:
+    name: Go, PostgreSQL and Redis
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_DB: ankidesk_test
+          POSTGRES_PASSWORD: ci-only
+        ports: ['5432']
+        options: >-
+          --health-cmd "pg_isready -U ci -d ankidesk_test"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+      redis:
+        image: redis:8-alpine
+        ports: ['6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Verify, vet and test (serialize migrations)
+        working-directory: server
+        env:
+          ANKIDESK_TEST_DATABASE_URL: postgres://ci:ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/ankidesk_test?sslmode=disable
+          ANKIDESK_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/1
+        run: |
+          go mod download
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -mod=readonly -race -p 1 -count=1 ./...
+      - name: Cross-build Linux AMD64 and ARM64 archives
+        run: bash scripts/ci/server-release.sh "$PWD/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: server-linux
+          path: dist/ankidesk-server-linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  android:
+    name: JVM tests and Android ARM64
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+          cache-dependency-path: |
+            clients/**/*.gradle.kts
+            clients/gradle/libs.versions.toml
+            clients/gradle/wrapper/gradle-wrapper.properties
+      - name: Check Android SDK packages
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" && ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]]; then
+            sdkmanager 'platforms;android-37.0'
+          fi
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ]]; then
+            sdkmanager 'build-tools;36.0.0'
+          fi
+      - name: Build and verify the unsigned community candidate
+        run: |
+          xvfb-run -a clients/gradlew -p clients --no-daemon --max-workers=2 --console=plain \
+            -Parm64Only=true jvmTest :app:android:assembleDebug :app:android:assembleCandidate
+          bash scripts/ci/check-android.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: android-arm64-unsigned
+          path: dist/ankidesk-android-arm64-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  macos:
+    name: macOS ARM64, Qt Quick and desktop packaging tests
+    needs: source
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Native, AppKit and offscreen Qt tests
+        run: |
+          test "$(uname -m)" = arm64
+          export ANKIDESK_WORK_DIR="$RUNNER_TEMP/desktop"
+          bash scripts/ci/portable.sh
+          bash scripts/ci/macos.sh
+
+  windows:
+    name: Windows x64 native tests
+    needs: source
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile the tray and run C++ tests with MSVC
+        shell: pwsh
+        run: ./scripts/ci/windows.ps1
+
+  release:
+    name: Prepare draft release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    needs: [server, android, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The only write-capable job does not check out or execute repository code.
+      - name: Require an existing version tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: '[[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server-linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-arm64-unsigned
+          path: dist
+      - name: Check inventory, hash assets and create draft
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          assets=(ankidesk-android-arm64-unsigned.apk ankidesk-server-linux-amd64.tar.gz ankidesk-server-linux-arm64.tar.gz)
+          for asset in "${assets[@]}"; do [[ -s $asset && ! -L $asset ]]; done
+          sha256sum "${assets[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          gh release create "$TAG" --verify-tag --draft --title "AnkiDesk $TAG" \
+            --notes 'Community build. The Android ARM64 candidate is unsigned, has no live service configured, and requires offline signing.' \
+            "${assets[@]}" SHA256SUMS

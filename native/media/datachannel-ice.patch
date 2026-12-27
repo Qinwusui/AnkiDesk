@@ -1,0 +1,291 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -513,4 +513,7 @@
+ endif()
+
++if(WIN32)
++	set_target_properties(datachannel PROPERTIES PREFIX "")
++endif()
+ set_target_properties(datachannel PROPERTIES EXPORT_NAME LibDataChannel)
+ add_library(LibDataChannel::LibDataChannel ALIAS datachannel)
+--- a/include/rtc/rtc.h
++++ b/include/rtc/rtc.h
+@@ -222,4 +222,6 @@
+ RTC_C_EXPORT int rtcCreatePeerConnection(const rtcConfiguration *config); // returns pc id
+ RTC_C_EXPORT int rtcClosePeerConnection(int pc);
++// AnkiDesk extension: stable, authorized media connection, synchronous owner only.
++RTC_C_EXPORT int rtcRestartIce(int pc, int oldRelayPort, int newRelayPort);
+ RTC_C_EXPORT int rtcDeletePeerConnection(int pc);
+
+--- a/include/rtc/peerconnection.hpp
++++ b/include/rtc/peerconnection.hpp
+@@ -81,4 +81,5 @@
+
+ 	void close();
++	void restartIce(int oldRelayPort, int newRelayPort);
+
+ 	const Configuration *config() const;
+--- a/src/peerconnection.cpp
++++ b/src/peerconnection.cpp
+@@ -47,4 +47,8 @@
+
+ void PeerConnection::close() { impl()->close(); }
++
++void PeerConnection::restartIce(int oldRelayPort, int newRelayPort) {
++	impl()->restartIce(oldRelayPort, newRelayPort);
++}
+
+ const Configuration *PeerConnection::config() const { return &impl()->config; }
+--- a/src/capi.cpp
++++ b/src/capi.cpp
+@@ -449,4 +449,11 @@
+
+ 		return emplacePeerConnection(std::make_shared<PeerConnection>(std::move(c)));
++	});
++}
++
++int rtcRestartIce(int pc, int oldRelayPort, int newRelayPort) {
++	return wrap([&] {
++		getPeerConnection(pc)->restartIce(oldRelayPort, newRelayPort);
++		return RTC_ERR_SUCCESS;
+ 	});
+ }
+--- a/src/impl/peerconnection.hpp
++++ b/src/impl/peerconnection.hpp
+@@ -52,4 +52,5 @@
+ 	void closeTransports();
+
++	void restartIce(int oldRelayPort, int newRelayPort);
+ 	void endLocalCandidates();
+ 	void rollbackLocalDescription();
+--- a/src/impl/peerconnection.cpp
++++ b/src/impl/peerconnection.cpp
+@@ -172,5 +172,8 @@
+ 					    case IceTransport::State::Connected:
+ 						    changeIceState(IceState::Connected);
+-						    if (remoteDescription())
++						    if (auto existing = getSctpTransport(); existing &&
++						        existing->state() == Transport::State::Connected && !closing)
++							    changeState(State::Connected);
++						    else if (remoteDescription())
+ 							    initDtlsTransport();
+ 						    break;
+@@ -425,4 +428,46 @@
+ }
+
++// The owner has already quarantined control, suspended video and confirmed
++// the original grant. Keep the DTLS/SRTP/SCTP objects and all callbacks.
++void PeerConnection::restartIce(int oldRelayPort, int newRelayPort) {
++	std::lock_guard lock(signalingMutex);
++	auto ice = getIceTransport();
++	auto dtls = getDtlsTransport();
++	auto sctp = getSctpTransport();
++	auto local = localDescription();
++	if (closing || state != State::Connected || signalingState != SignalingState::Stable ||
++	    !local || !local->hasAudioOrVideo() || !remoteDescription() ||
++	    !config.disableAutoNegotiation || !config.forceMediaTransport || !ice || !dtls || !sctp ||
++	    dtls->state() != Transport::State::Connected || sctp->state() != Transport::State::Connected)
++		throw std::logic_error("ICE restart requires a live established desktop transport");
++	auto next = config;
++	if (oldRelayPort || newRelayPort) {
++		if (oldRelayPort <= 1024 || oldRelayPort > 65535 || newRelayPort <= 1024 ||
++		    newRelayPort > 65535 || newRelayPort == oldRelayPort)
++			throw std::invalid_argument("Invalid local bridge");
++		int replaced = 0;
++		for (auto &server : next.iceServers)
++			if (server.hostname == "127.0.0.1" && server.port == oldRelayPort &&
++			    server.type == IceServer::Type::Turn && server.relayType == IceServer::RelayType::TurnUdp) {
++				server.port = uint16_t(newRelayPort);
++				++replaced;
++			}
++		if (replaced != 1)
++			throw std::invalid_argument("Unbound local bridge");
++	}
++	ice->restart(next);
++	// Retire all old candidates, including the rollback description. Never
++	// carry them into the next local description or deduplicate against them.
++	{
++		std::scoped_lock descriptions(mLocalDescriptionMutex, mRemoteDescriptionMutex);
++		if (!mLocalDescription || !mRemoteDescription || closing)
++			throw std::logic_error("Closed during ICE restart");
++		mCurrentLocalDescription.reset();
++		mLocalDescription->extractCandidates();
++		mRemoteDescription->extractCandidates();
++	}
++	changeGatheringState(GatheringState::New);
++}
++
+ void PeerConnection::endLocalCandidates() {
+ 	std::lock_guard lock(mLocalDescriptionMutex);
+@@ -1246,9 +1291,10 @@
+ 		if ((iceTransport = std::atomic_load(&mIceTransport))) {
+ 			weak_ptr<IceTransport> weakIceTransport{iceTransport};
+-			std::thread t([weakIceTransport, candidate = std::move(candidate)]() mutable {
++			auto generation = iceTransport->generation();
++			std::thread t([weakIceTransport, generation, candidate = std::move(candidate)]() mutable {
+ 				utils::this_thread::set_name("RTC resolver");
+ 				if (candidate.resolve(Candidate::ResolveMode::Lookup))
+ 					if (auto iceTransport = weakIceTransport.lock())
+-						iceTransport->addRemoteCandidate(std::move(candidate));
++						iceTransport->addRemoteCandidate(candidate, generation);
+ 			});
+ 			t.detach();
+--- a/src/impl/icetransport.hpp
++++ b/src/impl/icetransport.hpp
+@@ -27,4 +27,5 @@
+ #include <mutex>
+ #include <thread>
++#include <shared_mutex>
+
+ namespace rtc::impl {
+@@ -49,5 +50,7 @@
+ 	Description getLocalDescription(Description::Type type) const;
+ 	void setRemoteDescription(const Description &description);
+-	bool addRemoteCandidate(const Candidate &candidate);
++	void restart(const Configuration &config);
++	uint64_t generation() const { return mGeneration.load(); }
++	bool addRemoteCandidate(const Candidate &candidate, optional<uint64_t> generation = {});
+ 	void gatherLocalCandidates(string mid, std::vector<IceServer> additionalIceServers = {});
+ 	void setIceAttributes(string uFrag, string pwd);
+@@ -82,4 +85,9 @@
+ #if !USE_NICE
+ 	unique_ptr<juice_agent_t, void (*)(juice_agent_t *)> mAgent;
++	// Serialize replacement against outbound packets and delayed DNS results.
++	// Never hold this lock while joining a libjuice callback thread.
++	mutable std::shared_mutex mAgentAccess;
++	std::atomic<uint64_t> mGeneration{0};
++	void createAgent(const Configuration &config);
+ 	int mTurnServersAdded = 0;
+
+--- a/src/impl/icetransport.cpp
++++ b/src/impl/icetransport.cpp
+@@ -57,4 +57,27 @@
+       mAgent(nullptr, nullptr) {
+
++	createAgent(config);
++}
++
++void IceTransport::restart(const Configuration &config) {
++	decltype(mAgent) retired(nullptr, juice_destroy);
++	{
++		std::unique_lock lock(mAgentAccess);
++		if (!mAgent || (state() != State::Connected && state() != State::Completed))
++			throw std::logic_error("ICE transport is not connected");
++		++mGeneration;
++		retired = std::move(mAgent);
++	}
++	// Destruction joins libjuice and removes the old socket from its poll
++	// registry. It must precede all candidate/state changes for the next path.
++	retired.reset();
++	changeState(State::Connecting);
++	mGatheringState = GatheringState::New;
++	mTurnServersAdded = 0;
++	std::unique_lock lock(mAgentAccess);
++	createAgent(config);
++}
++
++void IceTransport::createAgent(const Configuration &config) {
+ 	PLOG_DEBUG << "Initializing ICE transport (libjuice)";
+
+@@ -91,4 +114,5 @@
+ 	jconfig.cb_recv = IceTransport::RecvCallback;
+ 	jconfig.user_ptr = this;
++	jconfig.relay_only = config.iceTransportPolicy == TransportPolicy::Relay;
+
+ 	if (config.enableIceUdpMux) {
+@@ -227,5 +251,8 @@
+ }
+
+-bool IceTransport::addRemoteCandidate(const Candidate &candidate) {
++bool IceTransport::addRemoteCandidate(const Candidate &candidate, optional<uint64_t> expected) {
++	std::shared_lock lock(mAgentAccess);
++	if (!mAgent || (expected && *expected != mGeneration.load()))
++		return false;
+ 	// Don't try to pass unresolved candidates for more safety
+ 	if (!candidate.isResolved())
+@@ -251,4 +278,7 @@
+
+ optional<string> IceTransport::getLocalAddress() const {
++	std::shared_lock lock(mAgentAccess);
++	if (!mAgent)
++		return nullopt;
+ 	char str[JUICE_MAX_ADDRESS_STRING_LEN];
+ 	if (juice_get_selected_addresses(mAgent.get(), str, JUICE_MAX_ADDRESS_STRING_LEN, nullptr, 0) ==
+@@ -259,4 +289,7 @@
+ }
+ optional<string> IceTransport::getRemoteAddress() const {
++	std::shared_lock lock(mAgentAccess);
++	if (!mAgent)
++		return nullopt;
+ 	char str[JUICE_MAX_ADDRESS_STRING_LEN];
+ 	if (juice_get_selected_addresses(mAgent.get(), nullptr, 0, str, JUICE_MAX_ADDRESS_STRING_LEN) ==
+@@ -268,4 +301,7 @@
+
+ bool IceTransport::getSelectedCandidatePair(Candidate *local, Candidate *remote) {
++	std::shared_lock lock(mAgentAccess);
++	if (!mAgent)
++		return false;
+ 	char sdpLocal[JUICE_MAX_CANDIDATE_SDP_STRING_LEN];
+ 	char sdpRemote[JUICE_MAX_CANDIDATE_SDP_STRING_LEN];
+@@ -295,4 +331,8 @@
+
+ bool IceTransport::outgoing(message_ptr message) {
++	// Never block a libjuice callback behind a pending writer.
++	std::shared_lock lock(mAgentAccess, std::try_to_lock);
++	if (!lock || !mAgent || (state() != State::Connected && state() != State::Completed))
++		return false;
+ 	// Explicit Congestion Notification takes the least-significant 2 bits of the DS field
+ 	int ds = int(message->dscp << 2);
+--- a/deps/libjuice/include/juice/juice.h
++++ b/deps/libjuice/include/juice/juice.h
+@@ -97,4 +97,5 @@
+
+ typedef struct juice_config {
++	int relay_only; // AnkiDesk: do not pair a remote candidate with a local direct socket.
+ 	juice_concurrency_mode_t concurrency_mode;
+
+--- a/deps/libjuice/src/agent.c
++++ b/deps/libjuice/src/agent.c
+@@ -99,4 +99,5 @@
+ 	agent->ice_tcp_mode = JUICE_ICE_TCP_MODE_NONE;
+ 	agent->config.concurrency_mode = config->concurrency_mode;
++	agent->config.relay_only = config->relay_only;
+ 	agent->config.stun_server_host = alloc_string_copy(config->stun_server_host, &alloc_failed);
+ 	agent->config.stun_server_port = config->stun_server_port;
+@@ -2526,5 +2527,5 @@
+ 	// Here is the trick: local non-relayed candidates are undifferentiated for sending.
+ 	// Therefore, we don't need to match remote candidates with local ones.
+-	if (agent_add_candidate_pair(agent, NULL, remote))
++	if (!agent->config.relay_only && agent_add_candidate_pair(agent, NULL, remote))
+ 		return -1;
+
+--- a/include/rtc/rtcpreceivingsession.hpp
++++ b/include/rtc/rtcpreceivingsession.hpp
+@@ -61,3 +61,3 @@
+-	SSRC mSsrc = 0;
++	std::atomic<SSRC> mSsrc{0};
+ 	uint32_t mGreatestSeqNo = 0;
+     uint16_t mMaxSeq = 0;			// highest seq. number seen
+--- a/src/rtcpreceivingsession.cpp
++++ b/src/rtcpreceivingsession.cpp
+@@ -242,5 +242,7 @@
+ 	PLOG_DEBUG << "Requesting bitrate: " << bitrate << std::endl;
+ 	mRequestedBitrate.store(bitrate);
+-	pushREMB(send, bitrate);
++	// Zero cancels periodic reports without putting a zero cap on the wire.
++	if (bitrate)
++		pushREMB(send, bitrate);
+ 	return true;
+ }
+@@ -249,6 +251,9 @@
+ 	auto message = make_message(RtcpRemb::SizeWithSSRCs(1), Message::Control);
+ 	auto remb = reinterpret_cast<RtcpRemb *>(message->data());
+-	remb->preparePacket(mSsrc, 1, bitrate);
+-	remb->setSSRC(0, mSsrc);
++	const SSRC ssrc = mSsrc.load();
++	if (!ssrc || bitrate != mRequestedBitrate.load())
++		return;
++	remb->preparePacket(ssrc, 1, bitrate);
++	remb->setSSRC(0, ssrc);
+ 	send(message);
+ }

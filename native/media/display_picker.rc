@@ -1,0 +1,15 @@
+// Modal, centered, system menu, fixed border. Initial focus and default action: Cancel.
+#pragma code_page(65001)
+201 DIALOGEX 0, 0, 295, 152
+STYLE 0x80C808C0
+EXSTYLE 0x00000008
+CAPTION "AnkiDesk · 选择共享的显示器"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "", 202, 12, 9, 271, 21, 0x80
+    LTEXT "对方将看到以下整个屏幕，包括通知和其他窗口：", 203, 12, 34, 271, 14
+    COMBOBOX 204, 12, 51, 271, 104, 0x00210003
+    LTEXT "", 205, 12, 76, 271, 42, 0x80
+    DEFPUSHBUTTON "取消", 2, 136, 123, 61, 19
+    PUSHBUTTON "开始共享", 206, 202, 123, 81, 19
+END

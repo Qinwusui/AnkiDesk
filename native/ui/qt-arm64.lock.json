@@ -1,0 +1,231 @@
+{
+  "qt": "6.12.1",
+  "host": {
+    "name": "6.12.1-0-202611180803qtbase-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z",
+    "size": 32079204,
+    "sha256": "e62976c77ce878b1aa04eac204a5e77eafe08cba7aae7fbf545f00b7df12978c"
+  },
+  "packages": {
+    "brotli": {
+      "name": "mingw-w64-clang-aarch64-brotli-1.2.1-2-any.pkg.tar.zst",
+      "size": 514227,
+      "sha256": "c79685fa6fd54c940bbcc4572e7ca230b616002849a84b8fc5325f5eb3e85b8e",
+      "files": [
+        "libbrotlicommon.dll",
+        "libbrotlidec.dll"
+      ]
+    },
+    "bzip2": {
+      "name": "mingw-w64-clang-aarch64-bzip2-1.0.8-4-any.pkg.tar.zst",
+      "size": 95200,
+      "sha256": "0e684014d7ad49bffe845b33e5bd34944497bbfbed411fe485174b823379d664",
+      "files": [
+        "libbz2-1.dll"
+      ]
+    },
+    "double-conversion": {
+      "name": "mingw-w64-clang-aarch64-double-conversion-3.4.0-1-any.pkg.tar.zst",
+      "size": 64823,
+      "sha256": "189691d5e1be7fbbf55f9bd49efe81326dfbd5d27155d9ed4c16d601babfd07d",
+      "files": [
+        "libdouble-conversion.dll"
+      ]
+    },
+    "freetype": {
+      "name": "mingw-w64-clang-aarch64-freetype-2.15.0-1-any.pkg.tar.zst",
+      "size": 654546,
+      "sha256": "59dd69f6c6fd708ee8cdda14ec49ca8586719dc82ab5d20785da06d3f7884658",
+      "files": [
+        "libfreetype-6.dll"
+      ]
+    },
+    "gettext-runtime": {
+      "name": "mingw-w64-clang-aarch64-gettext-runtime-1.0-1-any.pkg.tar.zst",
+      "size": 395859,
+      "sha256": "b5364a7c78cc4b73273a4a28e07e3c6d9cc8ec0ce269527409d944ab1c8f5a70",
+      "files": [
+        "libintl-8.dll"
+      ]
+    },
+    "glib2": {
+      "name": "mingw-w64-clang-aarch64-glib2-2.90.2-2-any.pkg.tar.zst",
+      "size": 8219200,
+      "sha256": "7ff7e284986b951c01f5677ce55527ea6f147cd9dd63e91bc44b77619a26e369",
+      "files": [
+        "libglib-2.0-0.dll"
+      ]
+    },
+    "graphite2": {
+      "name": "mingw-w64-clang-aarch64-graphite2-1.3.15-1-any.pkg.tar.zst",
+      "size": 136275,
+      "sha256": "28490fe4773d50cde27bd5ce5186cb78620afdbdb9665bab01ca89fbd039aaa9",
+      "files": [
+        "libgraphite2.dll"
+      ]
+    },
+    "harfbuzz": {
+      "name": "mingw-w64-clang-aarch64-harfbuzz-15.2.0-2-any.pkg.tar.zst",
+      "size": 4704905,
+      "sha256": "e8cba507810f0b620f4302083a9e177b357b5a342f693e8f1ffd525ec50d6387",
+      "files": [
+        "libharfbuzz-0.dll"
+      ]
+    },
+    "icu": {
+      "name": "mingw-w64-clang-aarch64-icu-79.1-1-any.pkg.tar.zst",
+      "size": 30910657,
+      "sha256": "c950c730c8188678a71f9759afa02d1339cc4dd14d563d421c796e59d9c24f3d",
+      "files": [
+        "libicudt79.dll",
+        "libicuin79.dll",
+        "libicuuc79.dll"
+      ]
+    },
+    "libb2": {
+      "name": "mingw-w64-clang-aarch64-libb2-0.98.1-3-any.pkg.tar.zst",
+      "size": 27817,
+      "sha256": "8e2f1a6a3d8a53d1b6fdcb2d9df090c3c162aa1f36084b4f023d4315c52ea545",
+      "files": [
+        "libb2-1.dll"
+      ]
+    },
+    "libc++-runtime": {
+      "name": "mingw-w64-clang-aarch64-libc++-runtime-23.1.7-1-any.pkg.tar.zst",
+      "size": 504565,
+      "sha256": "f45ee83d388c3246c2358924279696e1caf553b849a500c2aef6119c7a9b1317",
+      "files": [
+        "libc++.dll"
+      ]
+    },
+    "libiconv": {
+      "name": "mingw-w64-clang-aarch64-libiconv-1.19.1-1-any.pkg.tar.zst",
+      "size": 731673,
+      "sha256": "71091b7681d3e94820422793a8c23b612d52b1a858615d95acbb389cd3dd7206",
+      "files": [
+        "libiconv-2.dll"
+      ]
+    },
+    "libpng": {
+      "name": "mingw-w64-clang-aarch64-libpng-1.6.59-2-any.pkg.tar.zst",
+      "size": 398861,
+      "sha256": "26ff96c6f1878b7393fa6de82b1ea7a4b9d57e355b1906e60d7cbc68b4cb918b",
+      "files": [
+        "libpng16-16.dll"
+      ]
+    },
+    "md4c": {
+      "name": "mingw-w64-clang-aarch64-md4c-0.6.0-1-any.pkg.tar.zst",
+      "size": 110080,
+      "sha256": "3d36576ac76e38914175c03cb402bf5b486cf08c4c9d8da3080b26391f0d76b9",
+      "files": [
+        "libmd4c.dll"
+      ]
+    },
+    "pcre2": {
+      "name": "mingw-w64-clang-aarch64-pcre2-10.49-2-any.pkg.tar.zst",
+      "size": 1379059,
+      "sha256": "aaf8c4ade10e86f702cf3e5844363826ebb4c548bef83529b40053cbc119c6c1",
+      "files": [
+        "libpcre2-16-0.dll",
+        "libpcre2-8-0.dll"
+      ]
+    },
+    "qt6-base": {
+      "name": "mingw-w64-clang-aarch64-qt6-base-6.12.1-3-any.pkg.tar.zst",
+      "size": 20332999,
+      "sha256": "2cd30a130118889da71bd1d71c621290a5cb14122ed063fabe45d6243ca8cea5",
+      "files": [
+        "Qt6Core.dll",
+        "Qt6Gui.dll",
+        "Qt6Network.dll",
+        "Qt6OpenGL.dll",
+        "plugins/platforms/qwindows.dll"
+      ]
+    },
+    "qt6-declarative": {
+      "name": "mingw-w64-clang-aarch64-qt6-declarative-6.12.1-1-any.pkg.tar.zst",
+      "size": 19660498,
+      "sha256": "eeed23286a4e6fe5eba35668182169323b94a55eab15f5938a5337c925cca02d",
+      "files": [
+        "Qt6Qml.dll",
+        "Qt6QmlMeta.dll",
+        "Qt6QmlModels.dll",
+        "Qt6QmlWorkerScript.dll",
+        "Qt6Quick.dll",
+        "qml/QML/qmldir",
+        "qml/QtQml/Models/modelsplugin.dll",
+        "qml/QtQml/Models/qmldir",
+        "qml/QtQml/WorkerScript/qmldir",
+        "qml/QtQml/WorkerScript/workerscriptplugin.dll",
+        "qml/QtQml/qmldir",
+        "qml/QtQml/qmlplugin.dll",
+        "qml/QtQuick/Window/qmldir",
+        "qml/QtQuick/Window/quickwindowplugin.dll",
+        "qml/QtQuick/qmldir",
+        "qml/QtQuick/qtquick2plugin.dll"
+      ]
+    },
+    "zlib": {
+      "name": "mingw-w64-clang-aarch64-zlib-1.4-3-any.pkg.tar.zst",
+      "size": 904028,
+      "sha256": "8f4ec871cfa7d479916c66345fc661600ddace5d69933b615520b2b13e26bd25",
+      "files": [
+        "libz-1.dll",
+        "zlib1.dll"
+      ]
+    },
+    "zstd": {
+      "name": "mingw-w64-clang-aarch64-zstd-1.6.0-1-any.pkg.tar.zst",
+      "size": 445129,
+      "sha256": "ea0dca3f10de809a7823f23a2ab1b0528dff531f8747558104584761c05952ef",
+      "files": [
+        "libzstd.dll"
+      ]
+    }
+  },
+  "runtime": {
+    "Qt6Core.dll": "f2a5d97c9d1f0d1e24be3cdd6b2f26f67e274371ab77536cf7350113a2c86951",
+    "Qt6Gui.dll": "a2efac5331d027768b9e3ae57462166ab641386a6add99fe15f7aab7984c3185",
+    "Qt6Network.dll": "6293764fa4ed320785202acad357c9866fe2e97f537f8f97ed72e784ece80871",
+    "Qt6OpenGL.dll": "4584d7901c1ddf67eeada9a51e6df7922328ae6eb771a671a43aaa59a5cb028f",
+    "Qt6Qml.dll": "cfe95a8809799aa3e36e480d6866aeda616999793696dd36407d2a3b61af804f",
+    "Qt6QmlMeta.dll": "766faed81c8a9a428a1e9f640333910a7d3d237b7bbb41af18795e80eb42865c",
+    "Qt6QmlModels.dll": "7b2f081b44d107380689c0903d59672abfafc66c79e3270f6df7132d5442c2b9",
+    "Qt6QmlWorkerScript.dll": "e49dc90caff392405d2a83351f04c4b3c8d9a40dc6acf9feb571e3ef260dcc70",
+    "Qt6Quick.dll": "36fececf437cc7419aea76609b3af591dacf87bace63fcee3cfb7d160f7ce606",
+    "libb2-1.dll": "50f8bf5ea80877d12918a6b39be3bcdf85f573d82bb20d18ca0c45b65df963a3",
+    "libbrotlicommon.dll": "218e24254ad7057f45bf8e5391d70265e97a397d363789c338265774b410fab5",
+    "libbrotlidec.dll": "9eba668c0be9ecbae02b36d6d9591981c6b2ccfeba5dee1fdd83b5a0531c40da",
+    "libbz2-1.dll": "2ea55932ca4f70229c9bdb756faef51fb007d49a1681d448b0ad5256f4ff6141",
+    "libc++.dll": "5b31478dafa646872b0491c65b59162c0465bab836c419078ecbbad5f0b3fe33",
+    "libdouble-conversion.dll": "f2c9edec54670dfa7bf8c22eed9e1e4f0e76d8e7ba3e868e9dc4aa19b8603ccd",
+    "libfreetype-6.dll": "ce6691aede7cbd351a82482514a01611b7228f1346ad5ae42d03b5b31777a31a",
+    "libglib-2.0-0.dll": "ceeb8b0aa7d2ff17f46e5e77850bcb8adb61244b89efbaaf249910e3b168597f",
+    "libgraphite2.dll": "a7ff3ca8cf8a41599a452d4229fe39b75b583dd7b2971ced082ecbe3bb36fd89",
+    "libharfbuzz-0.dll": "6c8cf5908a946f184911d3e0d083369ef5982d6a3a32492a2792277f4db2308b",
+    "libiconv-2.dll": "9f9f3a2d41f19894298188881a75c5eea5d5ec043e56e672351bc496bcd7b79e",
+    "libicudt79.dll": "b6c12fae420732613f8995555bf331d795bbba72c67d24eb0d8c2cb7f886c224",
+    "libicuin79.dll": "80187d889515b54f15e8a7d8d162b9e2e490d3dddcd64b2b12b88ac2a3754445",
+    "libicuuc79.dll": "361597b0883ca8681a6a6c2e74c2df026ecd71484953d788f13acc2917920037",
+    "libintl-8.dll": "31db0d0e7780cf28dca1309a894cb775b2ab130c4ba777c546a206970ca47320",
+    "libmd4c.dll": "061ed9a34ebc9bbceca8743b3ca8581163f919b750be484807f90426dd8154f7",
+    "libpcre2-16-0.dll": "ba9ff1d0b090724f50d402bea1dbb550637ca2e9db8846d4c1afeca2913a2a19",
+    "libpcre2-8-0.dll": "32fdf12e452f55266882dd7d08683b08ef89b11226e190426535199788d5f2db",
+    "libpng16-16.dll": "bee4c51388f537e7e43ae451d58eb1138442395eca7210b5fdea6ad86092c2e7",
+    "libz-1.dll": "aef18696cfede01d033637139cb646701c3745d01adbfa95f48495b5f2f29f7e",
+    "libzstd.dll": "7a7232a232bb6762b5308258db612615dc1a6c18fffdefbd4cb89d6dab3c32f7",
+    "plugins/platforms/qwindows.dll": "594d72613eb901f28f676f46d0ba687390e8ad97596171c830ecb6725d125caa",
+    "qml/QML/qmldir": "e8ea4b1ffd5ae2c59c64cb7538a68efce2a1df513720f5cbcd34f9b4ccc519f7",
+    "qml/QtQml/Models/modelsplugin.dll": "8301bc1dff83bb3e820db7e7a07413ff7ca4b4791c4143a6f0e1af554e4ea720",
+    "qml/QtQml/Models/qmldir": "639c7fa9edb02936d726b302620c15972614d5616225a44caf1a990342aa2d80",
+    "qml/QtQml/WorkerScript/qmldir": "8b3741a0e282d428823b38c08d50ec87615048af850d4d3646e2104d350778a3",
+    "qml/QtQml/WorkerScript/workerscriptplugin.dll": "344e8773d71d6846e00ff748fa99464998bf1f5acb7fa301bba7880217b48d4e",
+    "qml/QtQml/qmldir": "4f0881467dcde419f0287d2aa2f823d7702fbb5810bcc26deae5ea7606ff26f0",
+    "qml/QtQml/qmlplugin.dll": "694d74ea5b2160504ec4c1ae5a1e47513ea7a144f30e4a68ead5cb039142322a",
+    "qml/QtQuick/Window/qmldir": "4faaa7ea9152f11cad9a8d768cac4c4f94075bdc72cc31eb007d1d987fc9f194",
+    "qml/QtQuick/Window/quickwindowplugin.dll": "3224b64299f6ca19adf9316fbaba6c3e3d180c4095e450f06747b3704e774f3e",
+    "qml/QtQuick/qmldir": "b8e066033af72756fd558bbc3e0bec46ef59ba33c68f5f894ddd27b655e3adfd",
+    "qml/QtQuick/qtquick2plugin.dll": "f10f60abf334beddbc76cc4c2469fde620fc8f66c93b4199df694ffd48e7c818",
+    "zlib1.dll": "0d6c83fd05627ac2f66d05c2b88e592d7383f4a6a41f301d8e228beec275d9be"
+  }
+}

@@ -1,0 +1,23 @@
+Windows desktop media and file transport
+
+AnkiDesk builds datachannel.dll from libdatachannel v0.25.0 (MPL-2.0).
+The changes to that source are supplied here as datachannel-ice.patch.
+They allow an explicitly requested ICE agent replacement on an established
+media session while retaining the original DTLS, SCTP and SRTP transports.
+The RTCP receiver snapshots the source identifier atomically and accepts
+a zero local bitrate request to clear cached REMB feedback without sending it.
+The bundled libjuice also enforces relay-only local candidate pairing when
+requested. The local changes to MPL-covered files are
+also provided under the Mozilla Public License 2.0 (libdatachannel.txt).
+
+Source including dependencies:
+https://github.com/paullouisageneau/libdatachannel/releases/download/v0.25.0/libdatachannel-v0.25.0.zip
+SHA-256 237bef682765b9cdc455b705618e2bae9468bb68673ce5c4b1c510dad978beff
+Unpack the source bundle, then in its root apply:
+git apply --whitespace=nowarn datachannel-ice.patch
+Build the datachannel target using CMake, USE_NICE=OFF, NO_WEBSOCKET=ON,
+NO_EXAMPLES=ON, NO_TESTS=ON, BUILD_SHARED_LIBS=ON, BUILD_SHARED_DEPS_LIBS=OFF.
+
+OpenSSL 3.5.10 (OpenSSL.txt):
+https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+SHA-256 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03

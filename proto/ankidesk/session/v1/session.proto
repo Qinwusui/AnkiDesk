@@ -1,0 +1,238 @@
+// Control, pointer and input protocol carried over WebRTC data channels.
+// One binary Protobuf message per DataChannel frame.
+syntax = "proto3";
+
+package ankidesk.session.v1;
+
+option java_package = "io.github.ankidesk.proto.session.v1";
+
+// Sent on the reliable ordered "control" data channel for CPace auth,
+// in-band media renegotiation, display updates and clean shutdown.
+message ControlMessage {
+  oneof payload {
+    CpaceClientHello cpace_client_hello = 1;
+    CpaceServerHello cpace_server_hello = 2;
+    CpaceClientFinish cpace_client_finish = 3;
+    AuthResult auth_result = 4;
+    InBandSdp in_band_sdp = 5;
+    InBandIce in_band_ice = 6;
+    DisplayInfo display_info = 7;
+    Disconnect disconnect = 8;
+    PointerInputStatus pointer_input_status = 9;
+    VideoDemand video_demand = 10;
+    ChannelPulse pulse = 11;
+    DisplaySubscription display_subscription = 12;
+  }
+}
+
+message CpaceClientHello {
+  bytes share = 1;
+  bytes associated_data = 2;
+  AccessCredentialKind credential_kind = 3;
+  string resume_session_id = 4;
+  bool supports_channel_pulse = 5;
+}
+
+enum AccessCredentialKind {
+  // Older controllers omit the field and supply the permanent password.
+  ACCESS_CREDENTIAL_KIND_UNSPECIFIED = 0;
+  ACCESS_CREDENTIAL_KIND_TEMPORARY = 1;
+  ACCESS_CREDENTIAL_KIND_ACCOUNT = 2;
+  ACCESS_CREDENTIAL_KIND_RESUME = 3;
+}
+
+message CpaceServerHello {
+  bytes share = 1;
+  bytes associated_data = 2;
+  bytes responder_mac = 3;
+}
+
+message CpaceClientFinish {
+  bytes initiator_mac = 1;
+}
+
+message AuthResult {
+  bool accepted = 1;
+  AuthRejectCode reject_code = 2;
+  uint32 retry_after_seconds = 3;
+  HostCapabilities capabilities = 4;
+  bytes temporary_session_resume_secret = 5;
+}
+
+enum AuthRejectCode {
+  AUTH_REJECT_CODE_UNSPECIFIED = 0;
+  AUTH_REJECT_CODE_WRONG_PASSWORD = 1;
+  AUTH_REJECT_CODE_LOCKED_OUT = 2;
+  AUTH_REJECT_CODE_MITM_MISMATCH = 3;
+  AUTH_REJECT_CODE_NOT_HOSTING = 4;
+  AUTH_REJECT_CODE_PASSWORD_REQUIRED = 5;
+}
+
+message HostCapabilities {
+  bool screen_capture = 1;
+  bool pointer_input = 2;
+  bool keyboard_input = 3;
+  bool touch_input = 4;
+  bool text_input = 5;
+  bool system_actions = 6;
+  uint32 display_width = 7;
+  uint32 display_height = 8;
+  repeated string video_codecs = 9;
+  bool video_demand_supported = 10;
+  bool supports_channel_pulse = 11;
+  // Only present when multiple displays were requested in the authenticated
+  // video limits and approved individually by the host. Slot 1 is first.
+  repeated DisplaySlot displays = 12;
+}
+
+// Sent only after a verified grant advertises support. This is a rate ceiling,
+// never permission to capture a new display or to change remote input rights.
+message VideoDemand {
+  uint32 max_fps = 1;
+  // Optional media-only observations, negotiated in the desktop CPace transcript.
+  // No authority to select a source, grant input, or exceed the agreed limits.
+  VideoFeedback feedback = 2;
+}
+
+message VideoFeedback {
+  uint32 fps_tenths = 1;
+  uint32 bitrate_kbps = 2;
+  uint32 loss_permille = 3;
+  uint32 jitter_ms = 4;
+  uint32 decode_us = 5;
+  bool overloaded = 6;
+  uint32 available_kbps = 7;
+}
+
+message InBandSdp {
+  InBandSdpType type = 1;
+  string sdp = 2;
+}
+
+enum InBandSdpType {
+  IN_BAND_SDP_TYPE_UNSPECIFIED = 0;
+  IN_BAND_SDP_TYPE_OFFER = 1;
+  IN_BAND_SDP_TYPE_ANSWER = 2;
+}
+
+message InBandIce {
+  string candidate = 1;
+  string sdp_mid = 2;
+  uint32 sdp_m_line_index = 3;
+}
+
+// Positions are relative to the approved layout, not native identifiers.
+message DisplaySlot {
+  uint32 left = 1;
+  uint32 top = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+}
+
+// Reliable, session-local subscription to a subset of the approved slots.
+// Bit i corresponds to slot i+1. Acknowledgement echoes serial and mask.
+message DisplaySubscription {
+  uint32 serial = 1;
+  uint32 mask = 2;
+  bool acknowledged = 3;
+}
+
+message DisplayInfo {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 rotation_degrees = 3;
+}
+
+// A native mouse write was refused by the host OS; video can remain usable.
+message PointerInputStatus {
+  bool blocked = 1;
+}
+
+message Disconnect {
+  string reason = 1;
+}
+
+// Sent on the unreliable unordered "pointer" data channel.
+message PointerMove {
+  uint64 seq = 1;
+  float norm_x = 2;
+  float norm_y = 3;
+}
+
+// Sent on the reliable ordered "input" data channel.
+message InputEvent {
+  oneof event {
+    MouseButtonEvent mouse_button = 1;
+    MouseWheelEvent mouse_wheel = 2;
+    KeyEvent key = 3;
+    TouchGestureEvent touch_gesture = 4;
+    TextInputEvent text_input = 5;
+    SystemActionEvent system_action = 6;
+  }
+}
+
+enum MouseButton {
+  MOUSE_BUTTON_UNSPECIFIED = 0;
+  MOUSE_BUTTON_LEFT = 1;
+  MOUSE_BUTTON_RIGHT = 2;
+  MOUSE_BUTTON_MIDDLE = 3;
+}
+
+message MouseButtonEvent {
+  MouseButton button = 1;
+  bool down = 2;
+  float norm_x = 3;
+  float norm_y = 4;
+}
+
+message MouseWheelEvent {
+  float delta_x = 1;
+  float delta_y = 2;
+  float norm_x = 3;
+  float norm_y = 4;
+}
+
+message KeyEvent {
+  uint32 usb_hid_usage = 1;
+  bool down = 2;
+}
+
+enum TouchGestureKind {
+  TOUCH_GESTURE_KIND_UNSPECIFIED = 0;
+  TOUCH_GESTURE_KIND_TAP = 1;
+  TOUCH_GESTURE_KIND_LONG_PRESS = 2;
+  TOUCH_GESTURE_KIND_SWIPE = 3;
+}
+
+message TouchGestureEvent {
+  TouchGestureKind kind = 1;
+  float start_norm_x = 2;
+  float start_norm_y = 3;
+  float end_norm_x = 4;
+  float end_norm_y = 5;
+  uint32 duration_ms = 6;
+}
+
+message TextInputEvent {
+  string text = 1;
+}
+
+enum SystemAction {
+  SYSTEM_ACTION_UNSPECIFIED = 0;
+  SYSTEM_ACTION_BACK = 1;
+  SYSTEM_ACTION_HOME = 2;
+  SYSTEM_ACTION_RECENTS = 3;
+}
+
+message SystemActionEvent {
+  SystemAction action = 1;
+}
+
+// Round-trip liveness only on an already authorized, encrypted control channel.
+// Request and response use the same random nonce. Never establishes a new grant.
+message ChannelPulse {
+  bytes nonce = 1;
+  bool reply = 2;
+  // On a recovered desktop data path, reject pre-interruption buffered input.
+  bytes input_epoch = 3;
+}

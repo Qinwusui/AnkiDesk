@@ -1,0 +1,18 @@
+<RCC>
+    <qresource prefix="/">
+        <file>Main.qml</file>
+        <file>Dashboard.qml</file>
+        <file>SignIn.qml</file>
+        <file>SettingsPanel.qml</file>
+        <file>PasswordPrompt.qml</file>
+        <file>DeviceDetails.qml</file>
+        <file>DeviceRemark.qml</file>
+        <file>VideoDetails.qml</file>
+        <file>TransferHistory.qml</file>
+        <file>RelinkSource.qml</file>
+        <file>Action.qml</file>
+        <file>Label.qml</file>
+        <file>LimitField.qml</file>
+        <file>SaveAction.qml</file>
+    </qresource>
+</RCC>

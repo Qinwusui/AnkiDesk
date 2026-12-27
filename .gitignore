@@ -1,0 +1,65 @@
+# OS / editors
+.DS_Store
+.idea/
+*.iml
+.vscode/
+
+# Gradle / Kotlin
+.gradle/
+build/
+.kotlin/
+local.properties
+*.klib
+xcuserdata/
+DerivedData/
+*.xcworkspace/xcuserdata/
+
+# Go
+/server/bin/
+*.test
+*.out
+
+# Secrets and local config
+.env
+.env.*
+*.pem
+*.p12
+*.keystore
+*.jks
+
+# Tooling caches
+.toolchains/
+node_modules/
+
+# Roborazzi comparison output
+*_compare.png
+*_actual.png
+
+# Local inputs, deployments, signing identities and packages
+/deploy/
+/private/
+/secrets/
+**/SECRET.md
+*.env
+*.key
+*.p8
+*.pfx
+*.mobileprovision
+*.cer
+*.crt
+*.der
+*.log
+*.db
+*.sqlite*
+*.apk
+*.aab
+*.dmg
+*.exe
+*.zip
+*.tar.gz
+*.app/
+__pycache__/
+*.pyc
+
+# CI staging area
+/dist/

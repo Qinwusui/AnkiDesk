@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Allows AnkiDesk remote sessions to inject touch gestures, text, and navigation actions on this device.</string>
+</resources>

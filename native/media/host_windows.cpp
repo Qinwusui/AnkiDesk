@@ -1,0 +1,369 @@
+#include "channel_windows.hpp"
+#include "../session/control.hpp"
+#include "role_gate.hpp"
+#include "agent_proof.hpp"
+#include "video_metrics.hpp"
+#include "host_encoder.hpp"
+#include "frame_timer_windows.hpp"
+#include "display_dc.hpp"
+#ifdef AD_PATTERN_ONLY
+#include "../tests/pattern_windows.hpp"
+#else
+#include "share_windows.hpp"
+#include "control_windows.hpp"
+#endif
+namespace ctl = ad::control;
+using auth::require;
+struct Host : Channel {
+    Host() : Channel(Mode::host) {}
+    ad::media::DisplayTrackSet displays;
+    void displaySession(const Json &init, const ctl::Grant &proof, const std::string &mine,
+                        const std::string &theirs);
+    int track = -1;
+    std::atomic_bool keyframe{true};
+    std::atomic_uint availableKbps{0};
+    std::atomic<ULONGLONG> lastEstimate{0};
+    uint32_t base = randombytes_random();
+    void sendFrame(std::string_view s) { send(auth::view(s)); }
+    std::string readFrame() { return std::string(ctl::raw(receive())); }
+    void negotiate(const Json &init, const std::string &mine, const std::string &theirs,
+                   ad::control::VideoProfile limits) {
+        int pc = connection();
+        rtcTrackInit info{};
+        info.direction = RTC_DIRECTION_SENDONLY;
+        info.codec = RTC_CODEC_H264;
+        info.payloadType = 96;
+        info.ssrc = randombytes_random() | 1u;
+        info.name = "desktop";
+        info.mid = "video";
+        info.msid = "screen";
+        info.trackId = "desktop";
+        info.profile = limits.height > 1080 || limits.fps > 30
+                           ? "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034"
+                           : "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e028";
+        track = rtcAddTrackEx(pc, &info);
+        require(track >= 0);
+        rtcSetUserPointer(track, this);
+        rtcPacketizerInit cfg{};
+        cfg.ssrc = info.ssrc;
+        cfg.cname = info.name;
+        cfg.payloadType = info.payloadType;
+        cfg.clockRate = 90000;
+        cfg.sequenceNumber = uint16_t(randombytes_random());
+        cfg.timestamp = base;
+        cfg.maxFragmentSize = 1100;
+        cfg.nalSeparator = RTC_NAL_SEPARATOR_START_SEQUENCE;
+        require(rtcSetH264Packetizer(track, &cfg) >= 0 && rtcChainRtcpSrReporter(track) >= 0 &&
+                rtcChainRtcpNackResponder(track, 512) >= 0 && rtcChainPliHandler(track, [](int, void *p) {
+                                                                  static_cast<Host *>(p)->keyframe = true;
+                                                              }) >= 0);
+        if (limits.mode)
+            rtcChainRembHandler(track, [](int, unsigned bits, void *p) {
+                auto *host = static_cast<Host *>(p);
+                host->availableKbps = std::min(2000000u, bits / 1000);
+                host->lastEstimate = GetTickCount64();
+            });
+        require(rtcSetLocalDescription(pc, "offer") >= 0);
+        char sdp[65536]{};
+        require(rtcGetLocalDescription(pc, sdp, sizeof(sdp)) > 0 &&
+                auth::descriptionFingerprint(sdp, true) == mine);
+        sendFrame(ctl::description(true, sdp));
+        auto response = readFrame();
+        std::string answer(ctl::readDescription(response, false, theirs));
+        require(answer.find("a=recvonly") != answer.npos &&
+                answer.find("a=rtpmap:96 H264/90000") != answer.npos);
+        require(rtcSetRemoteDescription(pc, answer.c_str(), "answer") >= 0);
+        rememberMedia(init, sdp, answer);
+    }
+    void run() {
+        auto init = command(Clock::now() + 10s);
+        require(init.at("op") == "start-view" && init.at("host").get<bool>());
+
+        start(init);
+        auto theirs = remote(true);
+        auto mine = local(false);
+        bool relay = connect(init.at("relay").get<bool>());
+#ifndef AD_PATTERN_ONLY
+        {
+            auto avail = ad::display::WindowsDisplay::available();
+            init["hostDisplays"] = std::clamp<unsigned>(unsigned(avail.size()), 1u, 3u);
+        }
+#endif
+        auto proof = proveDesktop(
+            init, [&](const std::string &frame) { sendFrame(frame); }, [&] { return readFrame(); });
+        require(alive());
+        emit({{"op", "verified"}, {"relay", relay}});
+        // The preview also requires an interactive, default-deny local display confirmation.
+        video::Platform platform;
+        const bool control = init.value("allowControl", false);
+        ctl::VideoProfile profile{init.at("maxHeight").get<unsigned>(), init.at("maxFps").get<unsigned>(),
+                                  init.at("qualityMode").get<unsigned>()};
+        require(profile.valid());
+        if (init.value("displays", 1u) > 1) {
+            require(!profile.mode && profile.height == 1080 && profile.fps == 30);
+            displaySession(init, proof, mine, theirs);
+            return;
+        }
+#ifndef AD_PATTERN_ONLY
+        auto displays = ad::display::WindowsDisplay::available();
+        if (displays.empty())
+            return;
+        const auto display = std::move(displays.front());
+#endif
+        require(alive());
+        releaseViewers(init);
+        require(alive());
+#ifdef AD_PATTERN_ONLY
+        Share share(profile.width(), profile.height);
+#else
+        Share share(control, profile, display);
+        ad::input::WinSink sink(display.screen, display.desktop, display.monitor, display.count);
+#endif
+        ad::input::HostInput events(incoming);
+        require(alive() && share.pump());
+        const unsigned sourceWidth = share.width, sourceHeight = share.height;
+        ctl::AdaptiveVideo adaptive(profile, sourceWidth, sourceHeight);
+        ctl::QualitySample localLoad;
+        auto target = adaptive.target();
+        auto [initialWidth, initialHeight] = adaptive.extent(sourceWidth, sourceHeight);
+        share.resize(initialWidth, initialHeight);
+        auto encoder =
+            std::make_unique<video::HostEncoder>(share.width, share.height, target.fps, target.kbps);
+#ifdef AD_PATTERN_ONLY
+        bool inputProbe = init.value("inputProbe", false);
+#endif
+        clipboardReady();
+        sendFrame(proof.viewGrant(share.width, share.height, control));
+        std::cerr << "granted" << std::endl;
+        negotiate(init, mine, theirs, profile);
+        std::cerr << "negotiated" << std::endl;
+        pulse.start(proof.pulseSupported(), true, Clock::now());
+        FrameTimer timer;
+        t::Bytes pendingUnit;
+        auto origin = Clock::now(), next = origin;
+#ifdef AD_PATTERN_ONLY
+        probe.authorized = inputProbe;
+#endif
+        ad::videoStats::Meter meter;
+        ad::videoStats::Counters counts;
+        counts.width = share.width;
+        counts.height = share.height;
+        counts.codec = "H264";
+        unsigned tick = 0, fps = target.fps;
+        bool active = false, pausedForHandoff = false;
+        auto transmit = [&](t::View bytes) {
+            auto elapsed =
+                std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - origin).count();
+            if (stoppedByPeer())
+                return;
+            require(share.pump() && alive() && !holding && !pausedForHandoff &&
+                    rtcSetTrackRtpTimestamp(track, base + uint32_t(elapsed * 9 / 100)) >= 0);
+            require(rtcSendMessage(track, reinterpret_cast<const char *>(bytes.data()), int(bytes.size())) >=
+                    0);
+            ++counts.frames;
+            counts.bytes += bytes.size();
+            if (!active) {
+#ifdef AD_PATTERN_ONLY
+                if (inputProbe)
+                    events.start([&](const ad::input::Event &e, bool cleanup) {
+                        if (cleanup)
+                            return true;
+                        auto frame = ad::input::encode(e);
+                        probe.accept(frame.pointer, frame.bytes);
+                        return !probe.invalid;
+                    });
+#else
+                if (control)
+                    events.start(std::ref(sink));
+#endif
+                beganSharing();
+                emit({{"op", "active"}, {"control", control}, {"canPause", proof.pulseSupported()}});
+                active = true;
+            }
+        };
+        while (share.pump() && alive()) {
+#ifdef AD_PATTERN_ONLY
+            require(!probe.invalid);
+            if (active && probe.ready())
+                emit({{"op", "input-probe"}, {"commitParts", probe.commitParts()}});
+#endif
+            require(active || Clock::now() - origin < 20s);
+            if (pending()) {
+                auto message = readFrame();
+                auto packet = ad::wire::single(message, 2);
+                if (packet.tag == 11) {
+                    pulseRead(packet.bytes, [] {});
+                } else if (packet.tag == 8) {
+                    require(ctl::explicitDisconnect(message));
+                    break;
+                } else {
+                    require(active && packet.tag == 10);
+                    auto report = ctl::readReport(packet.bytes, adaptive.enabled());
+                    if (!holding && !pausedForHandoff && report.feedback &&
+                        adaptive.update(Clock::now(), *report.feedback, localLoad, report.fps)) {
+                        target = adaptive.target();
+                        auto [width, height] = adaptive.extent(sourceWidth, sourceHeight);
+                        if (share.width != width || share.height != height) {
+                            auto replacement =
+                                std::make_unique<video::HostEncoder>(width, height, target.fps, target.kbps);
+                            share.resize(width, height);
+                            encoder = std::move(replacement);
+                            counts.width = width;
+                            counts.height = height;
+                            meter.reset();
+                            localLoad = {};
+                        }
+                        keyframe = true;
+#ifdef AD_PATTERN_ONLY
+                        emit({{"op", "quality-step"}, {"height", target.height}, {"fps", target.fps}, {
+                                  "kbps",
+                                  target.kbps
+                              }});
+#endif
+                    }
+                    auto rate = std::min(target.fps, report.fps);
+                    if (rate != fps) {
+                        if (rate > fps)
+                            keyframe = true;
+                        fps = rate;
+                        next = Clock::now();
+#ifdef AD_PATTERN_ONLY
+                        emit({{"op", "host-rate"}, { "fps", fps }});
+#endif
+                    }
+                }
+            }
+            if (active) {
+                if (!pulseTick([&](bool paused) {
+                        if (paused || pauseForHandoff) {
+                            events.stop();
+                            encoder->interrupt();
+                        } else {
+                            events.resume();
+                            next = Clock::now();
+                            keyframe = true;
+                        }
+                    }))
+                    break;
+                serviceClipboard(active);
+                if (pauseForHandoff != pausedForHandoff) {
+                    pausedForHandoff = pauseForHandoff;
+                    events.stop();
+                    exchange.suspend(holding || pausedForHandoff);
+                    encoder->interrupt();
+                    if (!pausedForHandoff) {
+                        pulse.rotateInput();
+                        if (!holding)
+                            events.resume();
+                        next = Clock::now();
+                        keyframe = true;
+                    }
+                    emit({{"op", pausedForHandoff ? "handoff-paused" : "handoff-resumed"}});
+                }
+                if (holding || pausedForHandoff) {
+                    meter.reset();
+                    adaptive.suspend();
+                    Sleep(5);
+                    continue;
+                }
+#ifdef AD_PATTERN_ONLY
+                require(events.drain([&] { return alive(); }));
+#else
+                require(events.drain([&] { return alive() && share.pump(); }));
+#endif
+            }
+            if (!active)
+                serviceClipboard(false);
+            if (active) {
+                counts.rtt = pulse.rttMs();
+                counts.implementation = encoder->implementation();
+                counts.availableKbps =
+                    GetTickCount64() - lastEstimate.load() < 4000 ? availableKbps.load() : 0;
+                counts.codecMicros = encoder->codecMicros();
+                if (auto sample = publishVideo(meter, counts)) {
+                    localLoad = *sample;
+                    localLoad.busy = GetTickCount64() - lastInteraction.load() < 1500;
+                }
+            }
+            if (!rtcIsOpen(track)) {
+                Sleep(1);
+                continue;
+            }
+            encoder->pump(transmit);
+            if (Clock::now() < next) {
+                // If the next capture is imminent, let it overlap the last
+                // encode instead of holding up capture with packetization.
+                if (next - Clock::now() > 6ms)
+                    encoder->poll(transmit);
+                timer.wait(next);
+                continue;
+            }
+            next = std::max(next + std::chrono::microseconds(1000000 / fps), Clock::now());
+            auto pixels = encoder->writable();
+            if (!share.next(tick++, keyframe.load(), pixels)) {
+                encoder->poll(transmit);
+                continue;
+            }
+            // Commit the next encode before packetizing the previous access
+            // unit. Copy compressed bytes only; the shared output is reusable
+            // as soon as submit signals the isolated codec companion.
+            pendingUnit.clear();
+            if (encoder->pending())
+                encoder->poll([&](t::View bytes) { pendingUnit.assign(bytes.begin(), bytes.end()); }, 29);
+            if (!alive() || !share.pump())
+                break;
+            encoder->submit(pixels, keyframe.exchange(false), fps, target.kbps, transmit);
+            if (!pendingUnit.empty()) {
+                transmit(pendingUnit);
+                SecureZeroMemory(pendingUnit.data(), pendingUnit.size());
+            }
+        }
+    }
+    void stop() {
+        displays.close();
+        if (track >= 0)
+            rtcDeleteTrack(track);
+        close();
+    }
+};
+#include "display_host_windows.hpp"
+int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--worker-info") {
+#ifdef AD_PATTERN_ONLY
+        puts("host-lab-pattern-only");
+#else
+        puts("host-direct-capture-unattended");
+#endif
+        return 0;
+    }
+    if (argc != 1 || sodium_init() < 0)
+        return 64;
+#ifndef AD_PATTERN_ONLY
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if (!AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
+                                      DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+        return 64;
+#endif
+    _setmode(_fileno(stdout), _O_BINARY);
+    rtcInitLogger(RTC_LOG_NONE, [](rtcLogLevel, const char *) {});
+    Host host;
+    int status = 0;
+    try {
+        host.run();
+    } catch (const std::exception &) {
+        // A stop can win while submit/send/drain is in flight. The HostInput
+        // destructor above has already released all locally owned keys.
+        status = host.stoppedByPeer() ? 0 : 3;
+#ifdef AD_PATTERN_ONLY
+        std::cerr << (status ? "worker failure" : "peer disconnect during submit") << std::endl;
+#endif
+    }
+    host.stop();
+    rtcCleanup();
+    try {
+        emit({{"op", status ? "failed" : "stopped"}});
+    } catch (...) {
+        return 4;
+    }
+    return status;
+}

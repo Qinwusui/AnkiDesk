@@ -1,0 +1,290 @@
+// Signaling protocol between a device and the AnkiDesk server.
+// One binary Protobuf message per WebSocket frame.
+syntax = "proto3";
+
+package ankidesk.signal.v1;
+
+option java_package = "io.github.ankidesk.proto.signal.v1";
+
+// Envelope for every message a device sends to the server.
+message ClientMessage {
+  oneof payload {
+    Hello hello = 1;
+    Ping ping = 2;
+    ConnectRequest connect_request = 3;
+    ConnectResponse connect_response = 4;
+    SessionDescription sdp = 5;
+    IceCandidate ice = 6;
+    SessionEnd session_end = 7;
+    AuthFailureReport auth_failure_report = 8;
+    // Separate envelope: never interpret a transfer as an incoming desktop session.
+    TransferRequest transfer_request = 9;
+    // Sent only by a locally approved Host after it has closed all Viewers.
+    DesktopRelease desktop_release = 10;
+    TakeoverDecision takeover_decision = 11;
+  }
+}
+
+// Envelope for every message the server sends to a device.
+message ServerMessage {
+  oneof payload {
+    Challenge challenge = 1;
+    HelloAck hello_ack = 2;
+    Pong pong = 3;
+    PresenceUpdate presence_update = 4;
+    DeviceListChanged device_list_changed = 5;
+    IncomingConnect incoming_connect = 6;
+    SessionReady session_ready = 7;
+    SessionDescription sdp = 8;
+    IceCandidate ice = 9;
+    SessionEnded session_ended = 10;
+    ServerError error = 11;
+    Kicked kicked = 12;
+    TransferInvite transfer_invite = 13;
+    DesktopReleased desktop_released = 14;
+    TakeoverPrompt takeover_prompt = 15;
+  }
+}
+
+// First message on a new connection. The device must sign the nonce with its device key.
+message Challenge {
+  bytes nonce = 1;
+}
+
+// Authenticates the connection: the account's access token plus proof of the device key.
+message Hello {
+  string access_token = 1;
+  string device_id = 2;
+  // Ed25519 signature of Challenge.nonce by the device key registered for device_id.
+  bytes nonce_signature = 3;
+  // Optional live-data continuity. This never resumes a dead media channel.
+  bool supports_continuity = 4;
+  repeated ContinuityClaim claims = 5;
+  // Host can authenticate on a data-only channel before releasing its Viewers.
+  bool supports_role_switch = 6;
+  bool supports_takeover = 7;
+}
+
+// The device's random in-memory proof belongs only to its side of an accepted
+// session. It is never an authentication credential for a new connection.
+message ContinuityClaim {
+  string session_id = 1;
+  bytes proof = 2;
+}
+
+message HelloAck {
+  // How often the device should send Ping to stay marked as online.
+  uint32 ping_interval_seconds = 1;
+  // Missing claims are terminal. The client may not silently open a new lease.
+  repeated string retained_session_ids = 2;
+}
+
+message Ping {
+  uint64 nonce = 1;
+}
+
+message Pong {
+  uint64 nonce = 1;
+}
+
+// Another device of the same account came online or went offline.
+message PresenceUpdate {
+  string device_id = 1;
+  bool online = 2;
+}
+
+// The account's device list changed; the client should fetch it again over REST.
+message DeviceListChanged {}
+
+// Every attempt uses a fresh session id and WSS account credential. No file metadata here.
+// Route 1 = direct, 2 = TURN/UDP, 3 = TURN/TLS. Zero is reserved for remote control.
+message TransferRequest {
+  string session_id = 1;
+  string target_device_id = 2;
+  uint32 route = 3;
+  string target_connect_code = 4;
+}
+
+message TransferInvite {
+  string session_id = 1;
+  string sender_device_id = 2;
+  uint32 route = 3;
+  bool cross_account = 4;
+  string sender_device_name = 5;
+}
+
+// A controller asks to open a session to a host (same account by device ID, or any account by 9-digit connect code).
+message ConnectRequest {
+  // Chosen by the controller: a random UUID.
+  string session_id = 1;
+  string target_device_id = 2;
+  // Controller can authenticate with a one-time account-session credential over WSS.
+  bool supports_account_auth = 3;
+  // Optional device-key binding of the desktop SDP. Never grants a screen.
+  bool signed_desktop_offer = 4;
+  // A separate action, never implied by a normal connect.
+  bool request_takeover = 5;
+  string target_connect_code = 6;
+}
+
+// Delivered to the host when a controller asks to connect.
+message IncomingConnect {
+  string session_id = 1;
+  string controller_device_id = 2;
+  // From the device record authenticated by this WSS connection, not the request.
+  bytes controller_signing_key = 3;
+  bool release_outbound = 4;
+  bool takeover = 5;
+  // Exact active Host to pause, not a credential for the new request.
+  string previous_session_id = 6;
+  // A policy hint only. Never contains a password or a proof.
+  bool password_requested = 7;
+  bool cross_account = 8;
+  string controller_device_name = 9;
+  string controller_platform = 10;
+}
+
+// The host's answer to IncomingConnect, based on its local policy.
+message ConnectResponse {
+  string session_id = 1;
+  bool accepted = 2;
+  RejectReason reject_reason = 3;
+  // Host has explicitly allowed passwordless access for this same-account session.
+  bool allow_account_auth = 4;
+  bytes desktop_challenge = 5;
+}
+
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  REJECT_REASON_BUSY = 1;
+  // Too many wrong device passwords; the host is backing off.
+  REJECT_REASON_LOCKED_OUT = 2;
+  REJECT_REASON_DECLINED = 3;
+}
+
+message IceServer {
+  repeated string urls = 1;
+  string username = 2;
+  string credential = 3;
+}
+
+// Sent to both sides once the host accepted. Carries short-lived relay credentials.
+message SessionReady {
+  string session_id = 1;
+  repeated IceServer ice_servers = 2;
+  // Random input to CPace, delivered only to the two authenticated devices.
+  bytes account_session_secret = 3;
+  uint32 transfer_route = 4;
+  // Different random values for the two peers. Absent unless both opted in.
+  bytes continuity_proof = 5;
+  bytes desktop_challenge = 6;
+  bool release_outbound = 7;
+  string peer_device_id = 8;
+  string peer_device_name = 9;
+  string peer_platform = 10;
+}
+
+message DesktopRelease {
+  string session_id = 1;
+  string previous_session_id = 2;
+}
+
+// No screen track or input before this acknowledgement on a role switch.
+message DesktopReleased {
+  string session_id = 1;
+  // Atomic role commit: stop exactly this paused Host before admitting the next.
+  string previous_session_id = 2;
+}
+
+// Relayed between the two devices of a session. Only the first negotiation, which carries
+// just the control data channel, goes through the server.
+message SessionDescription {
+  string session_id = 1;
+  SdpType type = 2;
+  string sdp = 3;
+  bytes desktop_signature = 4;
+}
+
+enum SdpType {
+  SDP_TYPE_UNSPECIFIED = 0;
+  SDP_TYPE_OFFER = 1;
+  SDP_TYPE_ANSWER = 2;
+}
+
+// Relayed between the two devices of a session.
+message IceCandidate {
+  string session_id = 1;
+  string candidate = 2;
+  string sdp_mid = 3;
+  uint32 sdp_m_line_index = 4;
+}
+
+// Either device ends the session.
+message SessionEnd {
+  string session_id = 1;
+}
+
+message SessionEnded {
+  string session_id = 1;
+  EndReason reason = 2;
+}
+
+enum EndReason {
+  END_REASON_UNSPECIFIED = 0;
+  END_REASON_PEER_CLOSED = 1;
+  END_REASON_REJECTED = 2;
+  END_REASON_TARGET_OFFLINE = 3;
+  END_REASON_TIMEOUT = 4;
+  END_REASON_NOT_AUTHORIZED = 5;
+  END_REASON_HOST_BUSY = 6;
+  END_REASON_CODE_DISABLED = 7;
+}
+
+// The host reports wrong device password attempts so the server can audit them.
+message AuthFailureReport {
+  string session_id = 1;
+  uint32 consecutive_failures = 2;
+}
+
+message ServerError {
+  ErrorCode code = 1;
+  string message = 2;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_UNAUTHENTICATED = 1;
+  ERROR_CODE_INVALID_MESSAGE = 2;
+  ERROR_CODE_RATE_LIMITED = 3;
+  ERROR_CODE_INTERNAL = 4;
+}
+
+// The server is about to close this connection.
+message Kicked {
+  KickReason reason = 1;
+}
+
+enum KickReason {
+  KICK_REASON_UNSPECIFIED = 0;
+  KICK_REASON_DEVICE_REVOKED = 1;
+  // The same device connected again from somewhere else.
+  KICK_REASON_REPLACED = 2;
+  KICK_REASON_TOKEN_EXPIRED = 3;
+}
+
+// Delivered only to the current controller. Permission to relinquish an
+// existing route does not authorize a new desktop or disclose its secret.
+message TakeoverPrompt {
+  string session_id = 1;
+  string request_id = 2;
+  string requester_device_id = 3;
+  string decision_id = 4;
+  bool cancelled = 5;
+}
+
+message TakeoverDecision {
+  string session_id = 1;
+  string request_id = 2;
+  string decision_id = 3;
+  bool relinquish = 4;
+}

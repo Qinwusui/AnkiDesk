@@ -1,0 +1,51 @@
+#pragma once
+#include <atomic>
+#include "renewal.hpp"
+#include "window_requests.hpp"
+#include <chrono>
+#include <functional>
+#include <string>
+#ifdef __APPLE__
+#include "key_access.hpp"
+#endif
+namespace ad {
+namespace login {
+enum class Status { off, on, needsApproval, notInstalled, conflict, unavailable };
+enum class Request { idle, refresh, enable, disable, approval, processing };
+} // namespace login
+enum class Phase {
+    starting,
+    signIn,
+    registering,
+    verify,
+    authenticating,
+    online,
+    retrying,
+    denied,
+    unavailable,
+    stopped,
+#ifdef __APPLE__
+    keychain
+#endif
+};
+struct State {
+    std::atomic<Phase> phase{Phase::starting};
+    std::atomic<RenewalCommit> renewal{RenewalCommit::clean};
+    std::atomic<bool> quit{false}, logout{false};
+    WindowRequests windowRequests;
+    bool frontend = false, interactive = false, desktop = false, canHost = false;
+    std::atomic_bool sharing{false}, controlling{false}, stopSharing{false};
+    std::atomic<unsigned> pongs{0}, sharingEpoch{0};
+#ifdef __APPLE__
+    KeyGate keyGate;
+#endif
+    bool loginLaunch = false;
+    std::atomic<login::Status> loginStatus{login::Status::unavailable};
+    std::atomic<login::Request> loginRequest{login::Request::idle};
+    std::atomic_bool upgradeAllowed{false};
+};
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+bool registeredLoginLaunch();
+#endif
+int tray(State &state, std::function<void()> work);
+} // namespace ad

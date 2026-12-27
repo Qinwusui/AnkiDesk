@@ -1,0 +1,1144 @@
+#pragma once
+#include "window_placement.hpp"
+#include "trackpad_mac.hpp"
+#include <array>
+#include <atomic>
+#include <string>
+#include <vector>
+#include "../session/input_session.hpp"
+
+// The containing view clips the enlarged Metal surface. A pinch is always
+// local even during authorized remote input.
+@interface ADViewport : NSView <NSTextInputClient, NSDraggingDestination> {
+    ad::input::ViewerInput remote;
+    std::function<bool()> pasteFiles;
+    std::function<void(const std::vector<std::string> &)> dropFiles;
+    std::function<void(bool)> toggleClipboard;
+    NSView *toolbarPill, *toolbarHandle;
+    NSTextField *statusLabel;
+    NSButton *action, *clipButton, *fileButton, *disconnectButton;
+    NSButton *padButton, *dragButton;
+    ADPadCursor *padCursor;
+    ADScreenPadRecognizer *screenPad;
+    ad::display::VirtualTrackpad pad;
+    BOOL padEnabled, mousePadContact;
+    NSPopUpButton *localDisplays, *remoteDisplays, *shortcutMenu;
+    NSTimer *toolbarTimer;
+    BOOL toolbarExpanded, clipboardAutoOn, userPausedControl, draggingFiles;
+    NSTrackingArea *hoverArea;
+    std::function<void(unsigned)> chooseDisplays;
+    NSString *marked;
+    std::array<bool, 256> commandKeys;
+    BOOL interpretingMarked;
+    NSString *screenName;
+    BOOL suspended, repairPending, needsRepair, repairOnExit, placing;
+    std::atomic_uint pendingMappings;
+    ad::display::Viewport geometry;
+    CGSize videoSize;
+    RTCMTLNSVideoView *surface;
+    NSArray<RTCMTLNSVideoView *> *tiles;
+    NSArray<NSValue *> *tileRects;
+}
+- (instancetype)initWithFrame:(NSRect)frame video:(RTCMTLNSVideoView *)video;
+- (void)videoSizeChanged:(CGSize)size;
+- (void)enqueueVideoSize:(CGSize)size remapped:(BOOL)changed forSurface:(RTCMTLNSVideoView *)target;
+- (void)displayMappingChanged:(NSNotification *)notification;
+- (void)repairPlacement;
+- (void)releaseSurfaces;
+- (BOOL)restoreSurfaces:(NSArray<RTCMTLNSVideoView *> *)views;
+- (void)stitch:(NSArray *)surfaces frames:(NSArray *)frames extent:(CGSize)size;
+- (void)enableControl:(std::function<bool(const ad::input::Frame &)>)send target:(ad::input::KeyTarget)target;
+- (void)chooseShortcut:(NSPopUpButton *)sender;
+- (void)setFilePaste:(std::function<bool()>)request;
+- (void)setDropFiles:(std::function<void(const std::vector<std::string> &)>)cb;
+- (void)setClipboardToggle:(std::function<void(bool)>)cb initial:(BOOL)enabled;
+- (void)updateToolbarMetrics:(NSString *)summary;
+- (void)updateClipboardState:(BOOL)autoEnabled;
+- (void)setSuspended:(BOOL)value;
+- (void)disconnect;
+- (BOOL)remoteHealthy;
+- (void)enableLocalDisplays;
+- (void)displayMenu:(unsigned)count index:(unsigned)index choose:(std::function<void(unsigned)>)choose;
+- (void)lostFocus:(NSNotification *)notification;
+- (void)gainedFocus:(NSNotification *)notification;
+- (BOOL)controlling;
+- (void)refreshPad;
+@end
+
+@implementation ADViewport
+- (instancetype)initWithFrame:(NSRect)frame video:(RTCMTLNSVideoView *)video {
+    if ((self = [super initWithFrame:frame])) {
+        self.wantsLayer = YES;
+        self.layer.masksToBounds = YES;
+        self.layer.backgroundColor = NSColor.blackColor.CGColor;
+        surface = video;
+        videoSize = CGSizeMake(1920, 1080);
+        clipboardAutoOn = YES;
+        toolbarExpanded = YES;
+        userPausedControl = NO;
+        [self addSubview:surface];
+        [self buildToolbar];
+        [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+        [self scheduleToolbarCollapse];
+    }
+    return self;
+}
+- (NSButton *)makePillButton:(NSString *)title width:(CGFloat)width action:(SEL)sel danger:(BOOL)danger {
+    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, width, 24)];
+    btn.title = title;
+    btn.bordered = NO;
+    btn.wantsLayer = YES;
+    btn.layer.cornerRadius = 11;
+    btn.layer.backgroundColor = danger
+                                    ? [NSColor colorWithRed:0.78 green:0.22 blue:0.18 alpha:0.92].CGColor
+                                    : [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    btn.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+    btn.contentTintColor = NSColor.whiteColor;
+    btn.target = self;
+    btn.action = sel;
+    return btn;
+}
+- (void)buildToolbar {
+    toolbarHandle = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 76, 8)];
+    toolbarHandle.wantsLayer = YES;
+    toolbarHandle.layer.cornerRadius = 4;
+    toolbarHandle.layer.backgroundColor = [NSColor colorWithWhite:0.12 alpha:0.72].CGColor;
+    toolbarHandle.layer.borderWidth = 0.5;
+    toolbarHandle.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.28].CGColor;
+    toolbarHandle.hidden = YES;
+    NSClickGestureRecognizer *expand = [[NSClickGestureRecognizer alloc] initWithTarget:self
+                                                                                 action:@selector(expandToolbar)];
+    [toolbarHandle addGestureRecognizer:expand];
+    [self addSubview:toolbarHandle];
+
+    toolbarPill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 34)];
+    toolbarPill.wantsLayer = YES;
+    toolbarPill.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    toolbarPill.layer.cornerRadius = 17;
+    toolbarPill.layer.backgroundColor = [NSColor colorWithWhite:0.09 alpha:0.86].CGColor;
+    toolbarPill.layer.borderWidth = 1.0;
+    toolbarPill.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
+
+    statusLabel = [NSTextField labelWithString:@"连接中"];
+    statusLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    statusLabel.textColor = [NSColor colorWithWhite:0.92 alpha:1.0];
+    statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [toolbarPill addSubview:statusLabel];
+
+    clipButton = [self makePillButton:@"剪贴板: 开" width:74 action:@selector(onToggleClipboard:) danger:NO];
+    clipButton.hidden = YES;
+    [toolbarPill addSubview:clipButton];
+
+    fileButton = [self makePillButton:@"发文件" width:56 action:@selector(onSendFile:) danger:NO];
+    fileButton.hidden = YES;
+    [toolbarPill addSubview:fileButton];
+
+    disconnectButton = [self makePillButton:@"断开" width:46 action:@selector(onDisconnect:) danger:YES];
+    [toolbarPill addSubview:disconnectButton];
+
+    [self addSubview:toolbarPill];
+    [self layoutToolbar];
+}
+- (void)layoutToolbar {
+    if (!toolbarPill || !toolbarHandle)
+        return;
+    const CGFloat W = self.bounds.size.width;
+    toolbarHandle.frame = NSMakeRect(std::round((W - 76) * 0.5), 4, 76, 7);
+
+    // Truncate the changing metrics before splitting off the control group;
+    // never push just the disconnect button into a row of its own.
+    struct Slot {
+        NSView *view;
+        CGFloat width, height;
+    };
+    Slot items[] = {{remoteDisplays, 118, 26}, {statusLabel, 0, 16}, {clipButton, 74, 28},
+                    {fileButton, 56, 28}, {shortcutMenu, 92, 26}, {padButton, 86, 30},
+                    {dragButton, 54, 30}, {action, 92, 28}, {disconnectButton, 46, 28}};
+    CGFloat fixed = 18, controls = 0;
+    for (const auto &slot : items) {
+        if (slot.view && !slot.view.hidden) {
+            fixed += slot.width + 6;
+            if (slot.view == padButton || slot.view == dragButton || slot.view == action || slot.view == disconnectButton)
+                controls += slot.width + 6;
+        }
+    }
+    const CGFloat limit = W - 16;
+    const bool split = limit < fixed + 64;
+    const CGFloat available = std::clamp(limit - fixed + (split ? controls : 0), 64., 168.);
+    CGFloat x = 12, y = 0, totalW = 0;
+    for (auto &slot : items) {
+        NSView *v = slot.view;
+        if (!v || v.hidden)
+            continue;
+        if (v == statusLabel)
+            slot.width = available;
+        if (x > 12 && ((split && v == padButton) || x + slot.width + 12 > limit)) {
+            x = 12;
+            y += 36;
+        }
+        v.frame = NSMakeRect(x, y + (36 - slot.height) / 2, slot.width, slot.height);
+        x += slot.width + 6;
+        totalW = std::max(totalW, x + 6);
+    }
+    toolbarPill.frame = NSMakeRect(std::round((W - totalW) * 0.5), 8, totalW, y + 36);
+    if (y == 36 && padButton && padButton.frame.origin.y >= 36) {
+        const CGFloat offset = std::round((totalW - controls - 18) / 2);
+        for (auto &slot : items) {
+            if (slot.view && !slot.view.hidden && slot.view.frame.origin.y >= 36)
+                slot.view.frame = NSOffsetRect(slot.view.frame, offset, 0);
+        }
+    }
+    toolbarPill.hidden = !toolbarExpanded;
+    toolbarHandle.hidden = toolbarExpanded;
+    if (toolbarPill.superview == self)
+        [self addSubview:toolbarPill positioned:NSWindowAbove relativeTo:nil];
+    if (toolbarHandle.superview == self)
+        [self addSubview:toolbarHandle positioned:NSWindowAbove relativeTo:nil];
+}
+- (void)scheduleToolbarCollapse {
+    [toolbarTimer invalidate];
+    toolbarTimer = [NSTimer scheduledTimerWithTimeInterval:2.5
+                                                    target:self
+                                                  selector:@selector(collapseToolbarIfAway:)
+                                                  userInfo:nil
+                                                   repeats:NO];
+}
+- (void)expandToolbar {
+    if (!toolbarExpanded) {
+        toolbarExpanded = YES;
+        [self layoutToolbar];
+    }
+    [self scheduleToolbarCollapse];
+}
+- (void)collapseToolbarIfAway:(NSTimer *)timer {
+    toolbarTimer = nil;
+    if (!self.window || draggingFiles)
+        return;
+    NSPoint local = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    if (NSPointInRect(local, NSInsetRect(toolbarPill.frame, -10, -10))) {
+        [self scheduleToolbarCollapse];
+        return;
+    }
+    toolbarExpanded = NO;
+    [self layoutToolbar];
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (hoverArea)
+        [self removeTrackingArea:hoverArea];
+    hoverArea = [[NSTrackingArea alloc]
+        initWithRect:self.bounds
+             options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:hoverArea];
+}
+- (void)onToggleClipboard:(id)sender {
+    clipboardAutoOn = !clipboardAutoOn;
+    clipButton.title = clipboardAutoOn ? @"剪贴板: 开" : @"剪贴板: 停";
+    clipButton.layer.backgroundColor = clipboardAutoOn
+                                           ? [NSColor colorWithWhite:1.0 alpha:0.14].CGColor
+                                           : [NSColor colorWithRed:0.65 green:0.42 blue:0.12 alpha:0.8].CGColor;
+    if (toggleClipboard)
+        toggleClipboard(clipboardAutoOn);
+    [self.window makeFirstResponder:self];
+    [self scheduleToolbarCollapse];
+}
+- (void)onSendFile:(id)sender {
+    if (!dropFiles)
+        return;
+    [self lostFocus:nil];
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = YES;
+    panel.allowsMultipleSelection = YES;
+    panel.resolvesAliases = NO;
+    panel.title = @"选择要发送到远端的文件或文件夹";
+    panel.prompt = @"发送";
+    if ([panel runModal] == NSModalResponseOK) {
+        std::vector<std::string> paths;
+        for (NSURL *url in panel.URLs) {
+            if (url.isFileURL && paths.size() < 64)
+                paths.emplace_back(url.fileSystemRepresentation);
+        }
+        if (!paths.empty())
+            dropFiles(paths);
+    }
+    [self.window makeFirstResponder:self];
+    [self scheduleToolbarCollapse];
+}
+- (void)onDisconnect:(id)sender {
+    if (self.window)
+        [self.window performClose:nil];
+}
+- (void)setDropFiles:(std::function<void(const std::vector<std::string> &)>)cb {
+    dropFiles = std::move(cb);
+    fileButton.hidden = !bool(dropFiles);
+    [self layoutToolbar];
+}
+- (void)setClipboardToggle:(std::function<void(bool)>)cb initial:(BOOL)enabled {
+    toggleClipboard = std::move(cb);
+    clipboardAutoOn = enabled;
+    clipButton.title = enabled ? @"剪贴板: 开" : @"剪贴板: 停";
+    clipButton.hidden = !bool(toggleClipboard);
+    [self layoutToolbar];
+}
+- (void)updateClipboardState:(BOOL)autoEnabled {
+    clipboardAutoOn = autoEnabled;
+    clipButton.title = autoEnabled ? @"剪贴板: 开" : @"剪贴板: 停";
+    clipButton.layer.backgroundColor = autoEnabled
+                                           ? [NSColor colorWithWhite:1.0 alpha:0.14].CGColor
+                                           : [NSColor colorWithRed:0.65 green:0.42 blue:0.12 alpha:0.8].CGColor;
+}
+- (void)updateToolbarMetrics:(NSString *)summary {
+    if (statusLabel && summary.length) {
+        statusLabel.stringValue = summary;
+        [self layoutToolbar];
+    }
+}
+- (BOOL)isFlipped {
+    return YES;
+}
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+- (NSView *)hitTest:(NSPoint)point {
+    NSPoint local = [self convertPoint:point fromView:self.superview];
+    if (toolbarExpanded && toolbarPill && !toolbarPill.hidden && NSPointInRect(local, toolbarPill.frame)) {
+        NSView *hit = [toolbarPill hitTest:local];
+        if (hit)
+            return hit;
+    }
+    if (!toolbarExpanded && toolbarHandle && !toolbarHandle.hidden &&
+        NSPointInRect(local, NSInsetRect(toolbarHandle.frame, -12, -17)))
+        return toolbarHandle;
+    return [super hitTest:point] ? self : nil;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    if (!dropFiles || ![sender.draggingPasteboard.types containsObject:NSPasteboardTypeFileURL])
+        return NSDragOperationNone;
+    draggingFiles = YES;
+    self.layer.borderWidth = 3.0;
+    self.layer.borderColor = [NSColor colorWithRed:0.0 green:0.62 blue:0.60 alpha:0.95].CGColor;
+    return NSDragOperationCopy;
+}
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    draggingFiles = NO;
+    self.layer.borderWidth = 0;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    draggingFiles = NO;
+    self.layer.borderWidth = 0;
+    if (!dropFiles)
+        return NO;
+    NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[ NSURL.class ]
+                                                                      options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    std::vector<std::string> paths;
+    for (NSURL *url in urls) {
+        if (url.isFileURL && paths.size() < 64)
+            paths.emplace_back(url.fileSystemRepresentation);
+    }
+    if (paths.empty())
+        return NO;
+    dropFiles(paths);
+    return YES;
+}
+- (void)stitch:(NSArray *)surfaces frames:(NSArray *)frames extent:(CGSize)size {
+    if (tiles || surfaces.count < 2 || surfaces.count > 3 || frames.count != surfaces.count ||
+        surface != surfaces.firstObject)
+        return;
+    screenName = @"拼接显示";
+    remoteDisplays.itemArray.firstObject.title = screenName;
+    tiles = [surfaces copy];
+    tileRects = [frames copy];
+    videoSize = size;
+    for (NSView *item in tiles)
+        if (item != surface)
+            [self addSubview:item positioned:NSWindowBelow relativeTo:toolbarPill];
+    [self applyView];
+}
+- (void)releaseSurfaces {
+    [self setSuspended:YES];
+    if (tiles) {
+        for (NSView *item in tiles)
+            [item removeFromSuperview];
+        tiles = nil;
+    } else
+        [surface removeFromSuperview];
+    surface = nil;
+}
+- (BOOL)restoreSurfaces:(NSArray<RTCMTLNSVideoView *> *)views {
+    if (!suspended || surface || tiles || views.count != (tileRects ? tileRects.count : 1))
+        return NO;
+    for (NSView *item in views)
+        if (item.superview)
+            return NO;
+    surface = views.firstObject;
+    if (tileRects)
+        tiles = [views copy];
+    for (NSView *item in views)
+        [self addSubview:item positioned:NSWindowBelow relativeTo:toolbarPill];
+    [self applyView];
+    return YES;
+}
+- (void)enqueueVideoSize:(CGSize)size remapped:(BOOL)changed forSurface:(RTCMTLNSVideoView *)target {
+    if (changed)
+        ++pendingMappings;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (changed) {
+          if (self->remote.enabled())
+              [self lostFocus:nil];
+          if (target && target == self->surface && !self->tileRects)
+              self->geometry.reset();
+          --self->pendingMappings;
+      }
+      if (target && target == self->surface)
+          [self videoSizeChanged:size];
+    });
+}
+- (BOOL)stableMapping {
+    return !suspended && !needsRepair && !placing && !pendingMappings.load() &&
+           !self.window.inLiveResize && !self.window.miniaturized;
+}
+- (void)videoSizeChanged:(CGSize)size {
+    if (tileRects || !surface || !(size.width >= 1 && size.width <= 65536 &&
+                                   size.height >= 1 && size.height <= 65536))
+        return;
+    if (ad::display::remapped({videoSize.width, videoSize.height}, {size.width, size.height})) {
+        [self lostFocus:nil];
+        geometry.reset();
+    }
+    videoSize = size;
+    [self applyView];
+}
+- (void)applyView {
+    if (!surface)
+        return;
+    geometry.resize(self.bounds.size.width, self.bounds.size.height, videoSize.width, videoSize.height);
+    auto r = geometry.rect();
+    if (!tiles)
+        surface.frame = NSMakeRect(r.x, r.y, r.w, r.h);
+    else
+        for (NSUInteger i = 0; i < tiles.count; i++) {
+            auto t = tileRects[i].rectValue;
+            tiles[i].frame = NSMakeRect(r.x + t.origin.x * r.w, r.y + t.origin.y * r.h, t.size.width * r.w,
+                                        t.size.height * r.h);
+        }
+    [self refreshPad];
+    [self layoutToolbar];
+}
+- (void)layout {
+    [super layout];
+    [self applyView];
+}
+- (void)magnifyWithEvent:(NSEvent *)event {
+    if (![self stableMapping] || pad.active())
+        return;
+    auto p = [self convertPoint:event.locationInWindow fromView:nil];
+    geometry.magnify(1 + event.magnification, {p.x, p.y});
+    [self applyView];
+}
+- (void)moveToDisplay:(NSPopUpButton *)sender {
+    if (sender != localDisplays || !self.window.isKeyWindow || needsRepair || placing || self.window.miniaturized ||
+        (self.window.styleMask & NSWindowStyleMaskFullScreen))
+        return;
+    NSNumber *number = sender.selectedItem.representedObject;
+    if (!number)
+        return;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (![number isEqual:screen.deviceDescription[@"NSScreenNumber"]])
+            continue;
+        auto work = screen.visibleFrame;
+        auto outer = self.window.frame;
+        auto inner = [self.window contentRectForFrameRect:outer];
+        auto target = ad::display::fitWindow(
+            {work.origin.x, work.origin.y, work.size.width, work.size.height},
+            {videoSize.width, videoSize.height},
+            {outer.size.width - inner.size.width, outer.size.height - inner.size.height}, 460);
+        if (!target)
+            return;
+        [self lostFocus:nil];
+        geometry.reset();
+        [self.window setFrame:NSMakeRect(target->x, target->y, target->w, target->h) display:YES];
+        [self applyView];
+        return;
+    }
+}
+- (void)displayMappingChanged:(NSNotification *)notification {
+    [self lostFocus:nil];
+    geometry.reset();
+    [self applyView];
+}
+- (void)repairPlacement {
+    NSWindow *window = self.window;
+    if (!needsRepair || !window || placing || !localDisplays || window.miniaturized || window.inLiveResize)
+        return;
+    if (window.styleMask & NSWindowStyleMaskFullScreen) {
+        if (window.screen && NSIntersectsRect(window.frame, window.screen.frame)) {
+            needsRepair = NO;
+            repairOnExit = YES;
+        }
+        return;
+    }
+    std::array<ad::display::Rect, 64> areas{};
+    size_t count = 0;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (count == areas.size())
+            return;
+        auto r = screen.visibleFrame;
+        areas[count++] = {r.origin.x, r.origin.y, r.size.width, r.size.height};
+    }
+    auto frame = window.frame;
+    auto target = ad::display::recoverWindow({frame.origin.x, frame.origin.y, frame.size.width, frame.size.height},
+                                              std::span(areas).first(count));
+    if (!target)
+        return;
+    needsRepair = NO;
+    repairOnExit = NO;
+    auto next = NSMakeRect(target->x, target->y, target->w, target->h);
+    if (!NSEqualRects(frame, next)) {
+        placing = YES;
+        [window setFrame:next display:YES];
+        placing = NO;
+    }
+    [self applyView];
+}
+- (void)refreshDisplays:(NSNotification *)note {
+    if (note) {
+        [self displayMappingChanged:note];
+        if ([note.name isEqual:NSApplicationDidChangeScreenParametersNotification] ||
+            (repairOnExit && [note.name isEqual:NSWindowDidExitFullScreenNotification]))
+            needsRepair = YES;
+        if (needsRepair && !repairPending) {
+            repairPending = YES;
+            __weak ADViewport *weak = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+              ADViewport *view = weak;
+              if (view) {
+                  view->repairPending = NO;
+                  [view repairPlacement];
+              }
+            });
+        }
+    }
+    [localDisplays removeAllItems];
+    [localDisplays addItemWithTitle:@"移到本机屏幕"];
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSUInteger index = 0;
+    for (NSScreen *screen in screens) {
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (!number)
+            continue;
+        [localDisplays
+            addItemWithTitle:[NSString stringWithFormat:@"%lu · %@  %.0f × %.0f", (unsigned long)++index,
+                                                        screen.localizedName, screen.frame.size.width,
+                                                        screen.frame.size.height]];
+        localDisplays.lastItem.representedObject = number;
+    }
+    localDisplays.enabled = index > 1 && !(self.window.styleMask & NSWindowStyleMaskFullScreen);
+    localDisplays.hidden = index <= 1;
+    auto frame = localDisplays.frame;
+    frame.size.width = index > 1 ? 142 : 0;
+    localDisplays.frame = frame;
+}
+- (void)chooseDisplay:(NSPopUpButton *)sender {
+    if (suspended || !self.window.isKeyWindow || sender != remoteDisplays || !chooseDisplays ||
+        !sender.selectedItem.representedObject)
+        return;
+    [self lostFocus:nil];
+    chooseDisplays([sender.selectedItem.representedObject unsignedIntValue]);
+    [self.window makeFirstResponder:self];
+    [self scheduleToolbarCollapse];
+}
+- (void)displayMenu:(unsigned)count index:(unsigned)index choose:(std::function<void(unsigned)>)choose {
+    if (!self.window || remoteDisplays || index >= count || count > 3)
+        return;
+    chooseDisplays = std::move(choose);
+    remoteDisplays = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 118, 22) pullsDown:YES];
+    remoteDisplays.controlSize = NSControlSizeSmall;
+    remoteDisplays.target = self;
+    remoteDisplays.action = @selector(chooseDisplay:);
+    screenName = [NSString stringWithFormat:@"屏幕 %u / %u", index + 1, count];
+    [remoteDisplays addItemWithTitle:screenName];
+    for (unsigned i = 0; i < count; i++) {
+        [remoteDisplays addItemWithTitle:[NSString stringWithFormat:@"切换至屏幕 %u", i + 1]];
+        remoteDisplays.lastItem.representedObject = @(1u << i);
+    }
+    [remoteDisplays addItemWithTitle:@"全部屏幕 · 独立窗口"];
+    remoteDisplays.lastItem.representedObject = @((1u << count) - 1);
+    [remoteDisplays addItemWithTitle:@"全部屏幕 · 拼接显示"];
+    remoteDisplays.lastItem.representedObject = @(ad::display::joinScreens);
+    [toolbarPill addSubview:remoteDisplays];
+    [self layoutToolbar];
+}
+- (void)enableLocalDisplays {
+    if (localDisplays || !self.window)
+        return;
+    localDisplays = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 142, 24) pullsDown:YES];
+    localDisplays.target = self;
+    localDisplays.action = @selector(moveToDisplay:);
+    localDisplays.toolTip = @"将当前远程画面移到指定的本机显示器";
+    [localDisplays setAccessibilityLabel:@"移到本机屏幕"];
+    auto accessory = [NSTitlebarAccessoryViewController new];
+    accessory.layoutAttribute = NSLayoutAttributeRight;
+    accessory.view = localDisplays;
+    [self.window addTitlebarAccessoryViewController:accessory];
+    [self refreshDisplays:nil];
+    auto center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self
+               selector:@selector(refreshDisplays:)
+                   name:NSApplicationDidChangeScreenParametersNotification
+                 object:nil];
+    for (NSString *event in @[ NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+                               NSWindowDidDeminiaturizeNotification, NSWindowDidEndLiveResizeNotification ])
+        [center addObserver:self selector:@selector(refreshDisplays:) name:event object:self.window];
+    for (NSString *event in @[ NSWindowDidChangeScreenNotification, NSWindowDidChangeBackingPropertiesNotification,
+                               NSWindowWillStartLiveResizeNotification, NSWindowWillMiniaturizeNotification ])
+        [center addObserver:self selector:@selector(displayMappingChanged:) name:event object:self.window];
+}
+- (void)chooseShortcut:(NSPopUpButton *)sender {
+    if (!sender || sender != shortcutMenu || !sender.enabled || ![self stableMapping] ||
+        !self.window.isKeyWindow || marked.length || !remote.canChoose())
+        return;
+    auto item = sender.selectedItem;
+    if (!item || item.tag <= 0 || NSUInteger(item.tag) > ad::input::shortcuts.size())
+        return;
+    auto responder = self.window.firstResponder;
+    if (responder == sender)
+        [self.window makeFirstResponder:self];
+    if ([self controlling])
+        remote.choose(unsigned(item.tag - 1));
+    [self scheduleToolbarCollapse];
+}
+- (void)refreshPad {
+    if (!padButton)
+        return;
+    const BOOL control = [self controlling];
+    padButton.enabled = control;
+    dragButton.enabled = control;
+    dragButton.hidden = !padEnabled;
+    NSString *title = pad.dragging() ? @"松开" : @"拖动";
+    if (![dragButton.title isEqual:title])
+        dragButton.title = title;
+    const BOOL visible = control && padEnabled && !NSIsEmptyRect(self.bounds);
+    if (screenPad.enabled != visible)
+        screenPad.enabled = visible;
+    if (!visible) {
+        padCursor.hidden = YES;
+        return;
+    }
+    if (!padCursor) {
+        padCursor = [[ADPadCursor alloc] initWithFrame:NSMakeRect(0, 0, 52, 52)];
+        [padCursor setAccessibilityElement:NO];
+    }
+    if (padCursor.hidden || !padCursor.superview)
+        [self addSubview:padCursor positioned:NSWindowBelow relativeTo:toolbarPill];
+    padCursor.hidden = NO;
+    const auto p = pad.project(geometry.rect(), {self.bounds.size.width, self.bounds.size.height});
+    [padCursor setFrameOrigin:NSMakePoint(p.x - 26, p.y - 26)];
+    padCursor.held = pad.dragging();
+    padCursor.needsDisplay = YES;
+}
+- (void)cancelPad {
+    pad.cancel(remote);
+    mousePadContact = NO;
+}
+- (void)handlePad:(ad::display::PadSample)sample first:(BOOL)first mouse:(BOOL)mouse {
+    if (!padEnabled || ![self controlling] || !std::isfinite(sample.center.x) || !std::isfinite(sample.center.y) ||
+        !std::isfinite(sample.span) || !std::isfinite(sample.time)) {
+        [self cancelPad];
+        return;
+    }
+    if (first) {
+        if (pad.active() || (remote.dragging() && !pad.dragging()))
+            return;
+        mousePadContact = mouse;
+        pad.begin(sample, remote);
+    } else if (pad.active() && mousePadContact == mouse) {
+        if (!sample.fingers) {
+            pad.finish(sample.time, remote);
+            mousePadContact = NO;
+        } else if (pad.update(sample, remote, geometry, {self.bounds.size.width, self.bounds.size.height})) {
+            [self applyView];
+            return;
+        }
+    }
+    [self refreshPad];
+}
+- (void)setPadEnabled:(BOOL)value {
+    [self cancelPad];
+    padEnabled = value;
+    padButton.title = value ? @"触控板：开" : @"触控板：关";
+    padButton.layer.backgroundColor = value ? [NSColor colorWithRed:0.0 green:0.43 blue:0.44 alpha:0.95].CGColor
+                                            : [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    [self refreshPad];
+    [self layoutToolbar];
+}
+- (void)togglePad:(id)sender {
+    if (![self.window makeFirstResponder:self] || ![self controlling] || (remote.dragging() && !pad.dragging()))
+        return;
+    [self setPadEnabled:!padEnabled];
+    [NSUserDefaults.standardUserDefaults setBool:padEnabled forKey:@"AnkiDeskViewerVirtualTrackpad"];
+    [self scheduleToolbarCollapse];
+}
+- (void)togglePadDrag:(id)sender {
+    if (!padEnabled || ![self.window makeFirstResponder:self] || ![self controlling])
+        return;
+    pad.toggleDrag(remote);
+    [self refreshPad];
+    [self scheduleToolbarCollapse];
+}
+- (void)screenPadGesture:(ADScreenPadRecognizer *)sender {
+    if (sender.state == NSGestureRecognizerStateCancelled) {
+        if (!mousePadContact) {
+            [self cancelPad];
+            [self refreshPad];
+        }
+        return;
+    }
+    auto sample = sender.sample;
+    // A very fast stroke may have no intermediate move events.
+    if (!sample.fingers && pad.singleContact()) {
+        sample.fingers = 1;
+        [self handlePad:sample first:NO mouse:NO];
+    }
+    [self handlePad:sender.sample first:sender.state == NSGestureRecognizerStateBegan mouse:NO];
+}
+- (void)installPad {
+    padButton = [self makePillButton:@"触控板" width:86 action:@selector(togglePad:) danger:NO];
+    padButton.toolTip = @"虚拟触控板：单指移动、轻点左键、长按或双指轻点右键、轻点两次后拖动、双指滚动或捏合缩放";
+    dragButton = [self makePillButton:@"拖动" width:54 action:@selector(togglePadDrag:) danger:NO];
+    dragButton.toolTip = @"按住远端左键，滑动移动指针，轻点或按「松开」结束";
+    [toolbarPill addSubview:padButton];
+    [toolbarPill addSubview:dragButton];
+    screenPad = [[ADScreenPadRecognizer alloc] initWithTarget:self action:@selector(screenPadGesture:)];
+    screenPad.allowedTouchTypes = NSTouchTypeMaskDirect;
+    screenPad.delaysPrimaryMouseButtonEvents = YES;
+    screenPad.delegate = screenPad;
+    [self addGestureRecognizer:screenPad];
+    [self setPadEnabled:[NSUserDefaults.standardUserDefaults boolForKey:@"AnkiDeskViewerVirtualTrackpad"]];
+}
+- (void)enableControl:(std::function<bool(const ad::input::Frame &)>)send target:(ad::input::KeyTarget)target {
+    remote.bind(std::move(send), target);
+    self.window.acceptsMouseMovedEvents = YES;
+    auto center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self
+               selector:@selector(gainedFocus:)
+                   name:NSWindowDidBecomeKeyNotification
+                 object:self.window];
+    [center addObserver:self
+               selector:@selector(lostFocus:)
+                   name:NSWindowDidResignKeyNotification
+                 object:self.window];
+    [center addObserver:self
+               selector:@selector(lostFocus:)
+                   name:NSWindowWillCloseNotification
+                 object:self.window];
+
+    action = [self makePillButton:@"控制中" width:92 action:@selector(toggleControl:) danger:NO];
+    [toolbarPill addSubview:action];
+
+    shortcutMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 92, 22) pullsDown:YES];
+    shortcutMenu.controlSize = NSControlSizeSmall;
+    shortcutMenu.target = self;
+    shortcutMenu.action = @selector(chooseShortcut:);
+    shortcutMenu.autoenablesItems = NO;
+    shortcutMenu.toolTip = @"向远端发送快捷按键";
+    [shortcutMenu setAccessibilityLabel:@"发送远端按键"];
+    [shortcutMenu addItemWithTitle:@"发送按键"];
+    for (unsigned j = 0; j < ad::input::shortcuts.size(); ++j) {
+        auto item = ad::input::shortcut(target, j);
+        if (!item)
+            continue;
+        if (shortcutMenu.numberOfItems > 1 && (j == 3 || j == 8))
+            [shortcutMenu.menu addItem:NSMenuItem.separatorItem];
+        NSString *name = [NSString stringWithUTF8String:item->label];
+        if (item->edit)
+            name = [NSString stringWithFormat:@"%@    %@%C", name, target == ad::input::KeyTarget::mac ? @"⌘" : @"Ctrl+",
+                                               unichar('A' + item->usage - 4)];
+        [shortcutMenu addItemWithTitle:name];
+        shortcutMenu.lastItem.tag = j + 1;
+    }
+    [toolbarPill addSubview:shortcutMenu];
+    [self installPad];
+    userPausedControl = NO;
+    [self gainedFocus:nil];
+}
+- (void)engageControl {
+    if (!action || userPausedControl || suspended || !self.window.isKeyWindow || ![self stableMapping])
+        return;
+    if (![self.window makeFirstResponder:self])
+        return;
+    remote.focus(true);
+    [self refreshPad];
+    shortcutMenu.enabled = remote.enabled();
+    action.title = @"控制中  F8";
+    action.layer.backgroundColor = [NSColor colorWithRed:0.0 green:0.43 blue:0.44 alpha:0.95].CGColor;
+    self.window.title = screenName ? [NSString stringWithFormat:@"AnkiDesk · %@", screenName]
+                                   : @"AnkiDesk · 远程控制";
+}
+- (void)gainedFocus:(NSNotification *)notification {
+    [self engageControl];
+}
+- (void)lostFocus:(NSNotification *)notification {
+    remote.focus(false);
+    [self cancelPad];
+    [self refreshPad];
+    commandKeys.fill(false);
+    shortcutMenu.enabled = NO;
+    marked = nil;
+    if (!action)
+        return;
+    action.title = userPausedControl ? @"仅查看  F8" : @"启用控制  F8";
+    action.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    if (!suspended)
+        self.window.title = screenName ? [NSString stringWithFormat:@"AnkiDesk · %@ · 仅查看", screenName]
+                                       : @"AnkiDesk · 远程控制（仅查看）";
+}
+- (void)setSuspended:(BOOL)value {
+    [self lostFocus:nil];
+    value = value || !surface;
+    suspended = value;
+    action.enabled = !value;
+    remoteDisplays.enabled = !value;
+    self.window.title = value ? @"AnkiDesk · 数据中断，正在恢复" : @"AnkiDesk · 远程控制";
+}
+- (void)toggleControl:(id)sender {
+    if (!action || !self.window.isKeyWindow)
+        return;
+    if (remote.enabled()) {
+        userPausedControl = YES;
+        [self lostFocus:nil];
+    } else {
+        userPausedControl = NO;
+        [self engageControl];
+    }
+    [self scheduleToolbarCollapse];
+}
+- (BOOL)remoteHealthy {
+    return remote.good();
+}
+- (void)setFilePaste:(std::function<bool()>)request {
+    pasteFiles = std::move(request);
+}
+- (void)disconnect {
+    [toolbarTimer invalidate];
+    toolbarTimer = nil;
+    pasteFiles = {};
+    dropFiles = {};
+    toggleClipboard = {};
+    needsRepair = NO;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    remote.disconnect();
+    [self cancelPad];
+    [self refreshPad];
+    if (screenPad)
+        [self removeGestureRecognizer:screenPad];
+    screenPad = nil;
+    padButton.target = dragButton.target = nil;
+    padButton.action = dragButton.action = nil;
+    [clipButton setTarget:nil];
+    [clipButton setAction:nil];
+    clipButton = nil;
+    [fileButton setTarget:nil];
+    [fileButton setAction:nil];
+    fileButton = nil;
+    [disconnectButton setTarget:nil];
+    [disconnectButton setAction:nil];
+    disconnectButton = nil;
+    shortcutMenu.enabled = NO;
+    shortcutMenu.target = nil;
+    shortcutMenu.action = nil;
+    shortcutMenu = nil;
+    action = nil;
+    chooseDisplays = {};
+    remoteDisplays.target = nil;
+    remoteDisplays.action = nil;
+    remoteDisplays.enabled = NO;
+    remoteDisplays = nil;
+    localDisplays.target = nil;
+    localDisplays.action = nil;
+    localDisplays.enabled = NO;
+    localDisplays = nil;
+}
+- (BOOL)controlling {
+    return [self stableMapping] && self.window.isKeyWindow && self.window.firstResponder == self && remote.enabled();
+}
+- (std::optional<ad::input::Position>)location:(NSEvent *)e {
+    if (padEnabled)
+        return pad.position();
+    auto p = [self convertPoint:e.locationInWindow fromView:nil];
+    auto point = geometry.map({p.x, p.y});
+    if (!point)
+        return {};
+    return ad::input::Position{float(point->x), float(point->y)};
+}
+- (void)mouseMoved:(NSEvent *)e {
+    NSPoint local = [self convertPoint:e.locationInWindow fromView:nil];
+    if (!toolbarExpanded && local.y >= 0 && local.y <= 14 &&
+        std::abs(local.x - self.bounds.size.width * 0.5) <= 130) {
+        [self expandToolbar];
+    }
+    if (![self controlling] || padEnabled)
+        return;
+    auto p = [self location:e];
+    if (p)
+        remote.move(*p);
+}
+// Some external displays only expose a primary pointer. In pad mode a
+// press/slide/release is one contact, never an absolute remote mouse-down.
+- (void)mousePad:(NSEvent *)event {
+    const auto p = [self convertPoint:event.locationInWindow fromView:nil];
+    [self handlePad:{1, {p.x, p.y}, 0, event.timestamp} first:event.type == NSEventTypeLeftMouseDown mouse:YES];
+    if (event.type == NSEventTypeLeftMouseUp)
+        [self handlePad:{0, {}, 0, event.timestamp} first:NO mouse:YES];
+}
+- (void)mouseCancelled:(NSEvent *)event {
+    if (mousePadContact) {
+        [self cancelPad];
+        [self refreshPad];
+    } else if (remote.dragging()) {
+        [self lostFocus:nil];
+    }
+}
+- (void)mouseUp:(NSEvent *)e {
+    if (mousePadContact)
+        [self mousePad:e];
+    else if (!padEnabled && [self controlling])
+        remote.button(1, false, [self location:e]);
+}
+- (void)rightMouseDown:(NSEvent *)e {
+    if ([self controlling])
+        remote.button(2, true, [self location:e]);
+}
+- (void)rightMouseUp:(NSEvent *)e {
+    if ([self controlling])
+        remote.button(2, false, [self location:e]);
+}
+- (void)otherMouseDown:(NSEvent *)e {
+    if ([self controlling] && e.buttonNumber == 2)
+        remote.button(3, true, [self location:e]);
+}
+- (void)otherMouseUp:(NSEvent *)e {
+    if ([self controlling] && e.buttonNumber == 2)
+        remote.button(3, false, [self location:e]);
+}
+- (void)rightMouseDragged:(NSEvent *)e {
+    [self mouseMoved:e];
+}
+- (void)otherMouseDragged:(NSEvent *)e {
+    [self mouseMoved:e];
+}
+- (void)flagsChanged:(NSEvent *)e {
+    if (![self controlling])
+        return;
+    auto usage = ad::input::appleUsage(e.keyCode);
+    if (usage < 0xe0)
+        return;
+    auto flags = e.modifierFlags;
+    static constexpr NSEventModifierFlags mask[] = {NSEventModifierFlagControl, NSEventModifierFlagShift,
+                                                    NSEventModifierFlagOption, NSEventModifierFlagCommand};
+    bool down = (flags & mask[usage & 3]) && !remote.pressed(usage);
+    if (ad::input::mobileTarget(remote.peer()) && (usage == 0xe3 || usage == 0xe7))
+        return;
+    if (!down && (usage == 0xe3 || usage == 0xe7) && !(flags & NSEventModifierFlagCommand)) {
+        for (unsigned code = 0; code < commandKeys.size(); ++code)
+            if (commandKeys[code]) {
+                remote.key(code, false);
+                commandKeys[code] = false;
+            }
+    }
+    if (!marked.length || !down)
+        remote.key(usage, down);
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (marked.length || interpretingMarked)
+        return NO;
+    if ([self stableMapping] && event.type == NSEventTypeKeyDown && event.keyCode == 9 && self.window.isKeyWindow &&
+        self.window.firstResponder == self &&
+        (event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagCommand |
+                                NSEventModifierFlagOption | NSEventModifierFlagShift)) ==
+            NSEventModifierFlagCommand &&
+        !event.isARepeat) {
+        if (dropFiles && [NSPasteboard.generalPasteboard.types containsObject:NSPasteboardTypeFileURL]) {
+            NSArray<NSURL *> *urls = [NSPasteboard.generalPasteboard
+                readObjectsForClasses:@[ NSURL.class ]
+                              options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+            std::vector<std::string> paths;
+            for (NSURL *url in urls) {
+                if (url.isFileURL && paths.size() < 64)
+                    paths.emplace_back(url.fileSystemRepresentation);
+            }
+            if (!paths.empty()) {
+                dropFiles(paths);
+                return YES;
+            }
+        }
+        if (pasteFiles && pasteFiles()) {
+            [self lostFocus:nil];
+            return YES;
+        }
+    }
+    if ([self controlling] && event.type == NSEventTypeKeyDown &&
+        (event.modifierFlags & NSEventModifierFlagCommand)) {
+        [self keyDown:event];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    if (action && event.keyCode == 100) {
+        if (!event.isARepeat)
+            [self toggleControl:nil];
+        return;
+    }
+    if (![self controlling]) {
+        if ([event.charactersIgnoringModifiers isEqual:@"0"]) {
+            geometry.reset();
+            [self applyView];
+        } else
+            [super keyDown:event];
+        return;
+    }
+    auto usage = ad::input::appleUsage(event.keyCode);
+    auto flags = event.modifierFlags;
+    if (marked.length) {
+        interpretingMarked = YES;
+        @try {
+            [self interpretKeyEvents:@[ event ]];
+        } @finally {
+            interpretingMarked = NO;
+        }
+        return;
+    }
+    if (ad::input::mobileTarget(remote.peer()) && (flags & NSEventModifierFlagCommand)) {
+        if (usage == 4 || usage == 6 || usage == 25 || usage == 27 || usage == 29) {
+            bool owned = !remote.pressed(0xe0);
+            if (owned)
+                remote.key(0xe0, true);
+            remote.key(usage, true);
+            remote.key(usage, false);
+            if (owned)
+                remote.key(0xe0, false);
+        }
+        return;
+    }
+    bool shortcut =
+        flags & (NSEventModifierFlagControl | NSEventModifierFlagCommand | NSEventModifierFlagOption);
+    if (!shortcut && (!usage || usage < 40 || (usage >= 44 && usage <= 56))) {
+        [self interpretKeyEvents:@[ event ]];
+        return;
+    }
+    const bool command = (flags & NSEventModifierFlagCommand) != 0;
+    if (command && !remote.pressed(0xe3) && !remote.pressed(0xe7))
+        return;
+    remote.key(usage, true);
+    if (command && usage < 0xe0 && remote.pressed(usage))
+        commandKeys[usage] = true;
+}
+- (void)keyUp:(NSEvent *)event {
+    if ([self controlling]) {
+        auto code = ad::input::appleUsage(event.keyCode);
+        if (code < commandKeys.size())
+            commandKeys[code] = false;
+        remote.key(code, false);
+    }
+}
+- (void)insertText:(id)value replacementRange:(NSRange)range {
+    marked = nil;
+    if (![self controlling])
+        return;
+    NSString *text = [value isKindOfClass:NSAttributedString.class] ? [value string] : value;
+    if (text.length > ad::input::maxTextCommit)
+        return;
+    auto utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (utf8.length && utf8.length <= ad::input::maxTextCommit)
+        remote.text({static_cast<const char *>(utf8.bytes), utf8.length});
+}
+- (void)setMarkedText:(id)value selectedRange:(NSRange)selected replacementRange:(NSRange)range {
+    marked = [value isKindOfClass:NSAttributedString.class] ? [value string] : [value copy];
+}
+- (void)unmarkText {
+    marked = nil;
+}
+- (BOOL)hasMarkedText {
+    return marked.length != 0;
+}
+- (NSRange)markedRange {
+    return marked.length ? NSMakeRange(0, marked.length) : NSMakeRange(NSNotFound, 0);
+}
+- (NSRange)selectedRange {
+    return NSMakeRange(marked.length, 0);
+}
+- (NSArray *)validAttributesForMarkedText {
+    return @[];
+}
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range
+                                                actualRange:(NSRangePointer)actual {
+    return nil;
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {
+    return NSNotFound;
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    return
+        [self.window convertRectToScreen:[self convertRect:NSMakeRect(12, self.bounds.size.height - 30, 2, 20)
+                                                    toView:nil]];
+}
+- (void)doCommandBySelector:(SEL)selector {
+    if (marked.length || interpretingMarked || ![self controlling])
+        return;
+    unsigned usage = selector == @selector(insertNewline:)    ? 40
+                     : selector == @selector(insertTab:)      ? 43
+                     : selector == @selector(deleteBackward:) ? 42
+                                                              : 0;
+    if (usage) {
+        remote.key(usage, true);
+        remote.key(usage, false);
+    }
+}
+- (void)scrollWheel:(NSEvent *)event {
+    if (![self stableMapping] || pad.active())
+        return;
+    if ([self controlling]) {
+        auto p = [self location:event];
+        auto k = event.hasPreciseScrollingDeltas ? 0.028 : 1.;
+        if (p)
+            remote.wheel(float(event.scrollingDeltaX * k), float(event.scrollingDeltaY * k), *p);
+        return;
+    }
+    if (event.modifierFlags & NSEventModifierFlagCommand) {
+        auto p = [self convertPoint:event.locationInWindow fromView:nil];
+        geometry.magnify(std::exp(event.scrollingDeltaY * .02), {p.x, p.y});
+    } else
+        geometry.pan(event.scrollingDeltaX, event.scrollingDeltaY);
+    [self applyView];
+}
+- (void)mouseDown:(NSEvent *)event {
+    if ([self controlling]) {
+        if (padEnabled)
+            [self mousePad:event];
+        else
+            remote.button(1, true, [self location:event]);
+        return;
+    }
+    if (event.clickCount == 2) {
+        geometry.reset();
+        [self applyView];
+    }
+}
+- (void)mouseDragged:(NSEvent *)event {
+    if (mousePadContact) {
+        [self mousePad:event];
+        return;
+    }
+    if (![self stableMapping])
+        return;
+    if ([self controlling]) {
+        [self mouseMoved:event];
+        return;
+    }
+    geometry.pan(event.deltaX, event.deltaY);
+    [self applyView];
+}
+@end

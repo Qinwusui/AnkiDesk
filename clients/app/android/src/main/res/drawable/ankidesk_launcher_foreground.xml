@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monitor and stand. Leave space for the overlapping phone. -->
+    <path
+        android:pathData="M55,62H35A5,5 0,0 1,30,57V38A5,5 0,0 1,35,33H69A5,5 0,0 1,74,38V42M47,62V70M39,70H55"
+        android:strokeColor="#F6FFF9"
+        android:strokeWidth="4.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- Two opposed arrows inside the monitor. -->
+    <path
+        android:pathData="M39,44H56M51,40L56,44L51,48M54,52H38M43,48L38,52L43,56"
+        android:strokeColor="#A0F0CB"
+        android:strokeWidth="2.7"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M66,47H75A4,4 0,0 1,79,51V71A4,4 0,0 1,75,75H66A4,4 0,0 1,62,71V51A4,4 0,0 1,66,47ZM68.5,69.5H72.5"
+        android:strokeColor="#A0F0CB"
+        android:strokeWidth="4.1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>
