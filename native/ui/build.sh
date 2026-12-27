@@ -19,7 +19,7 @@ mac|windows)
  else
   export ZIG_GLOBAL_CACHE_DIR="$w/zig-cache" ZIG_LOCAL_CACHE_DIR="$w/zig-local"
   qt=$w/qt/windows_x86;out=$bin/qt;mkdir -p "$out"
-  "$w/deps/cross/c++" -Wno-ignored-attributes qt/picker_windows.cpp "${src[@]}" -I"$qt/include" -I"$qt/include/QtCore" -I"$qt/include/QtGui" -I"$qt/include/QtQml" -I"$qt/include/QtQuick" -L"$qt/lib" -lQt6Quick -lQt6Qml -lQt6Gui -lQt6Network -lQt6Core -lole32 -luuid -lshell32 -o "$out/AnkiDeskQt.exe"
+  "$w/deps/cross/c++" -Wno-ignored-attributes qt/picker_windows.cpp "${src[@]}" -I"$qt/include" -I"$qt/include/QtCore" -I"$qt/include/QtGui" -I"$qt/include/QtQml" -I"$qt/include/QtQuick" -L"$qt/lib" -lQt6Quick -lQt6Qml -lQt6Gui -lQt6Network -lQt6Core -lole32 -luuid -lshell32 -luser32 -lgdi32 -ladvapi32 -ldwmapi -lcomctl32 -o "$out/AnkiDeskQt.exe"
   cp "$qt/"{libc++,libunwind,opengl32sw,d3dcompiler_47}.dll "$out/"
   for lib in Core Gui Network Qml QmlMeta QmlModels QmlWorkerScript Quick OpenGL; do cp "$qt/bin/Qt6$lib.dll" "$out/";done
   mkdir -p "$out/plugins/platforms"

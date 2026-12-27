@@ -501,6 +501,10 @@ void DesktopSession::start(wire::View grant) {
     init["trustedIncoming"] = false;
     init["accessPrompt"] = false;
     init["allowControl"] = host && allowControl;
+#ifdef _WIN32
+    if (host)
+        init["peerName"] = peerName;
+#endif
     // Always defer Host worker launch until the remote offer arrives so probes
     // never spawn a capture process or charge an attempt prematurely.
     if (host)
@@ -981,6 +985,13 @@ void DesktopSession::handle(const Json &m) {
             std::cout << "viewer-draws " << m.at("draws").get<unsigned>() << std::endl;
         std::cout << "viewer-sample " << worker->id() << " " << m.value("full", 0u) << std::endl;
 #endif
+    } else if (op == "host-transfers") {
+        if (host && stage == Stage::viewing && ui.canTransfer() && socket.online() && !holding)
+            ui.requestHostTransfers(sid);
+    } else if (op == "host-input") {
+        auth::require(host && stage == Stage::viewing && allowControl);
+        canControl = m.at("enabled").get<bool>();
+        show("active");
     } else if (op == "clipboard") {
         auth::require(stage == Stage::viewing && (m.size() == 7 || m.size() == 8) &&
                       m.at("result").get<std::string>().size() < 32);

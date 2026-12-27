@@ -6,6 +6,7 @@
 #include "viewport.hpp"
 #include "stitched_display.hpp"
 #include "viewer_windows.hpp"
+#include "../ui/frame_windows.hpp"
 #ifndef AD_PATTERN_ONLY
 #include <shobjidl.h>
 #include "window_placement_windows.hpp"
@@ -52,55 +53,111 @@ class Window {
     std::optional<unsigned> requested;
     static constexpr UINT firstScreen = 0xc100;
     unsigned choices = 0;
-    HWND toolbar = nullptr, tbStatus = nullptr, tbScreens = nullptr, tbClip = nullptr, tbFile = nullptr,
-         tbKeys = nullptr, tbClose = nullptr;
+    ad::fluent::Frame chrome;
+    HWND toolbar = nullptr;
     HMENU screenMenu = nullptr;
-    bool toolbarExpanded = true, clipboardAutoOn = true;
+    bool toolbarExpanded = true, clipboardAutoOn = true, glass = false;
     ULONGLONG collapseAt = 0;
     std::function<void(const std::vector<std::string> &)> onDropFiles;
     std::function<void(bool)> onToggleClipboard;
-    static constexpr UINT idTbScreens = 401, idTbClip = 402, idTbFile = 403, idTbKeys = 404, idTbClose = 405;
+    enum Tool { blank, status, screens, clip, files, keys, disconnect, toolCount };
+    std::array<RECT, toolCount> buttons{};
+    std::wstring statusText = L"连接中";
+    Tool hover = blank, pressed = blank;
+    Tool toolAt(POINT p) const {
+        for (int i = screens; i < toolCount; ++i)
+            if (PtInRect(&buttons[i], p))
+                return Tool(i);
+        return blank;
+    }
+    void drawToolbar(HDC dc) {
+        RECT r{};
+        GetClientRect(toolbar, &r);
+        ad::fluent::Canvas c(toolbar, dc, r.right, r.bottom, glass);
+        auto &t = c.color;
+        if (!toolbarExpanded) {
+            c.fill(r, t.accent, 5);
+            return;
+        }
+        c.fill(r, t.bg, 12, t.line);
+        c.text(buttons[status], statusText, t.ink, 12, true, DT_CENTER);
+        if (choices > 1)
+            c.button(buttons[screens], L"远端屏幕", hover == screens);
+        if (onToggleClipboard)
+            c.button(buttons[clip], clipboardAutoOn ? L"剪贴板: 开" : L"剪贴板: 关", hover == clip);
+        if (onDropFiles)
+            c.button(buttons[files], L"发文件", hover == files);
+        c.button(buttons[keys], L"按键", hover == keys);
+        c.button(buttons[disconnect], L"断开", hover == disconnect, true);
+    }
+    void activateTool(Tool id) {
+        POINT at{buttons[id].left, buttons[id].bottom + 6};
+        ClientToScreen(toolbar, &at);
+        if (id == screens || id == keys) {
+            chrome.menu.open(hwnd, id == screens ? screenMenu : remote.shortcutMenu(), at);
+        } else if (id == clip && onToggleClipboard) {
+            clipboardAutoOn = !clipboardAutoOn;
+            onToggleClipboard(clipboardAutoOn);
+            InvalidateRect(toolbar, nullptr, FALSE);
+        } else if (id == files)
+            pickAndDropFiles();
+        else if (id == disconnect)
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        collapseAt = GetTickCount64() + 2500;
+    }
     static LRESULT CALLBACK toolbarProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         auto self = reinterpret_cast<Window *>(GetWindowLongPtrW(h, GWLP_USERDATA));
-        if (msg == WM_LBUTTONDOWN && self && !self->toolbarExpanded) {
-            self->expandToolbar();
+        if (!self)
+            return DefWindowProcW(h, msg, w, l);
+        switch (msg) {
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PRINTCLIENT:
+            self->drawToolbar(reinterpret_cast<HDC>(w));
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            auto dc = BeginPaint(h, &ps);
+            self->drawToolbar(dc);
+            EndPaint(h, &ps);
             return 0;
         }
-        if (msg == WM_COMMAND && self) {
-            switch (LOWORD(w)) {
-            case idTbScreens:
-                if (self->screenMenu) {
-                    RECT r{};
-                    GetWindowRect(self->tbScreens, &r);
-                    auto cmd = TrackPopupMenu(self->screenMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
-                                              r.left, r.bottom, 0, self->hwnd, nullptr);
-                    if (cmd)
-                        SendMessageW(self->hwnd, WM_SYSCOMMAND, WPARAM(cmd), 0);
-                }
-                break;
-            case idTbClip:
-                self->clipboardAutoOn = !self->clipboardAutoOn;
-                if (self->tbClip)
-                    SetWindowTextW(self->tbClip, self->clipboardAutoOn ? L"剪贴板: 开" : L"剪贴板: 停");
-                if (self->onToggleClipboard)
-                    self->onToggleClipboard(self->clipboardAutoOn);
-                break;
-            case idTbFile:
-                self->pickAndDropFiles();
-                break;
-            case idTbKeys: {
-                RECT r{};
-                GetWindowRect(self->tbKeys, &r);
-                self->remote.showShortcutMenu(self->hwnd, r.left, r.bottom);
-                break;
+        case WM_MOUSEMOVE:
+        case WM_MOUSELEAVE: {
+            auto next = msg == WM_MOUSELEAVE ? blank : self->toolAt(ad::fluent::point(l));
+            if (self->hover != next) {
+                self->hover = next;
+                if (next != blank)
+                    ad::fluent::trackLeave(h);
+                InvalidateRect(h, nullptr, FALSE);
             }
-            case idTbClose:
-                PostMessageW(self->hwnd, WM_CLOSE, 0, 0);
-                break;
-            default:
-                break;
+            return 0;
+        }
+        case WM_LBUTTONDOWN:
+            if (!self->toolbarExpanded)
+                self->expandToolbar();
+            else {
+                self->pressed = self->toolAt(ad::fluent::point(l));
+                SetCapture(h);
             }
-            self->collapseAt = GetTickCount64() + 2500;
+            return 0;
+        case WM_CAPTURECHANGED:
+            self->pressed = blank;
+            return 0;
+        case WM_LBUTTONUP: {
+            auto id = std::exchange(self->pressed, blank);
+            if (GetCapture() == h)
+                ReleaseCapture();
+            if (id != blank && id == self->toolAt(ad::fluent::point(l)) && self->foreground())
+                self->activateTool(id);
+            return 0;
+        }
+        case WM_SETTINGCHANGE:
+        case WM_THEMECHANGED:
+            self->glass = ad::fluent::backdrop(h);
+            self->positionToolbar();
             return 0;
         }
         return DefWindowProcW(h, msg, w, l);
@@ -150,35 +207,17 @@ class Window {
 #endif
     }
     void createToolbar() {
-        WNDCLASSW wc{};
-        wc.lpszClassName = L"AnkiDeskViewToolbar";
-        wc.lpfnWndProc = toolbarProc;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.hbrBackground = CreateSolidBrush(RGB(22, 26, 30));
-        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-        RegisterClassW(&wc);
-        toolbar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"",
-                                  WS_POPUP | WS_CLIPSIBLINGS, 0, 0, 480, 34, hwnd, nullptr, wc.hInstance,
-                                  nullptr);
+        constexpr auto name = L"AnkiDeskViewToolbar";
+        if (!ad::fluent::registerWindow(name, toolbarProc))
+            return;
+        toolbar = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, L"AnkiDesk · 工具栏",
+                                  WS_POPUP | WS_CLIPSIBLINGS, 0, 0, 480, 44, hwnd, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
         if (!toolbar)
             return;
         SetWindowLongPtrW(toolbar, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-        SetLayeredWindowAttributes(toolbar, 0, 232, LWA_ALPHA);
-        auto makeBtn = [&](UINT id, const wchar_t *label, int x, int w) {
-            return CreateWindowExW(0, L"BUTTON", label, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, x, 5, w, 24,
-                                   toolbar, reinterpret_cast<HMENU>(uintptr_t(id)), wc.hInstance, nullptr);
-        };
-        tbScreens = makeBtn(idTbScreens, L"远端屏幕", 6, 68);
-        ShowWindow(tbScreens, SW_HIDE);
-        tbStatus = CreateWindowExW(0, L"STATIC", L"连接中", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE, 8, 5, 130,
-                                   24, toolbar, nullptr, wc.hInstance, nullptr);
-        tbClip = makeBtn(idTbClip, L"剪贴板: 开", 142, 74);
-        tbFile = makeBtn(idTbFile, L"发文件", 220, 56);
-        tbKeys = makeBtn(idTbKeys, L"按键", 280, 46);
-        tbClose = makeBtn(idTbClose, L"断开", 330, 46);
-        toolbarExpanded = true;
-        collapseAt = GetTickCount64() + 2500;
-        positionToolbar();
+        glass = ad::fluent::backdrop(toolbar);
+        expandToolbar();
     }
     void expandToolbar() {
         toolbarExpanded = true;
@@ -188,50 +227,42 @@ class Window {
     void positionToolbar() {
         if (!toolbar || !IsWindow(toolbar))
             return;
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetForegroundWindow() != hwnd) {
+        if (!IsWindowVisible(hwnd) || !foreground()) {
             ShowWindow(toolbar, SW_HIDE);
             return;
         }
         RECT rc{};
         GetClientRect(hwnd, &rc);
-        POINT origin{0, 0};
+        POINT origin{};
         ClientToScreen(hwnd, &origin);
-        int winW = rc.right - rc.left;
-        if (!toolbarExpanded) {
-            for (HWND c : {tbScreens, tbStatus, tbClip, tbFile, tbKeys, tbClose})
-                if (c)
-                    ShowWindow(c, SW_HIDE);
-            int w = 76, h = 8;
-            SetWindowPos(toolbar, HWND_TOP, origin.x + (winW - w) / 2, origin.y + 4, w, h,
-                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            return;
+        auto dpi = GetDpiForWindow(hwnd);
+        auto px = [&](int n) { return ad::fluent::px(n, dpi); };
+        int w = px(76), h = px(8);
+        buttons = {};
+        if (toolbarExpanded) {
+            int x = px(7);
+            auto place = [&](Tool id, int width) {
+                buttons[id] = ad::fluent::rect(x, px(6), px(width), px(30));
+                x += px(width + 5);
+            };
+            int fixed =
+                14 + 55 + 57 + (choices > 1 ? 83 : 0) + (onToggleClipboard ? 95 : 0) + (onDropFiles ? 69 : 0);
+            place(status, std::clamp(MulDiv(rc.right, 96, dpi) - fixed, 70, 172));
+            if (choices > 1)
+                place(screens, 78);
+            if (onToggleClipboard)
+                place(clip, 90);
+            if (onDropFiles)
+                place(files, 64);
+            place(keys, 50);
+            place(disconnect, 52);
+            w = x + px(2);
+            h = px(42);
         }
-        int x = 8;
-        auto place = [&](HWND c, int w) {
-            if (!c)
-                return;
-            SetWindowPos(c, nullptr, x, 5, w, 24, SWP_NOZORDER | SWP_NOACTIVATE);
-            ShowWindow(c, SW_SHOWNOACTIVATE);
-            x += w + 4;
-        };
-        if (choices > 1)
-            place(tbScreens, 68);
-        else if (tbScreens)
-            ShowWindow(tbScreens, SW_HIDE);
-        place(tbStatus, std::min(160, std::max(80, winW - 360)));
-        if (onToggleClipboard)
-            place(tbClip, 74);
-        else if (tbClip)
-            ShowWindow(tbClip, SW_HIDE);
-        if (onDropFiles)
-            place(tbFile, 56);
-        else if (tbFile)
-            ShowWindow(tbFile, SW_HIDE);
-        place(tbKeys, 46);
-        place(tbClose, 46);
-        int totalW = x + 4;
-        SetWindowPos(toolbar, HWND_TOP, origin.x + (winW - totalW) / 2, origin.y + 6, totalW, 34,
+        SetWindowPos(toolbar, HWND_TOP, origin.x + (rc.right - w) / 2, origin.y + px(6), w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        ad::fluent::shape(toolbar, w, h, px(toolbarExpanded ? 12 : 4), glass);
+        InvalidateRect(toolbar, nullptr, FALSE);
     }
     double pinchDistance = 0;
     bool dragging = false, redraw = false, mappingDirty = true;
@@ -294,7 +325,7 @@ class Window {
             if (!self->toolbarExpanded && my >= 0 && my <= 14 && std::abs(mx - rc.right / 2) <= 130)
                 self->expandToolbar();
         }
-        if (msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED || msg == WM_ACTIVATE)
+        if (msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED || msg == WM_ACTIVATE || msg == WM_DPICHANGED)
             self->positionToolbar();
         if (msg == WM_SYSCOMMAND && self->choices && w >= firstScreen && w < firstScreen + 0x50) {
             unsigned choice = unsigned(w - firstScreen) / 16;
@@ -436,6 +467,9 @@ class Window {
                                CW_USEDEFAULT, CW_USEDEFAULT, 960, 580, nullptr, nullptr, instance, nullptr);
         t::require(hwnd);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+#ifndef AD_PATTERN_ONLY
+        t::require(chrome.attach(hwnd));
+#endif
         GESTURECONFIG config{GID_ZOOM, GC_ZOOM, 0};
         SetGestureConfig(hwnd, 0, 1, &config, sizeof(config));
         DXGI_SWAP_CHAIN_DESC desc{};
@@ -557,24 +591,19 @@ class Window {
     void setClipboardToggle(std::function<void(bool)> cb, bool initial) {
         onToggleClipboard = std::move(cb);
         clipboardAutoOn = initial;
-        if (tbClip)
-            SetWindowTextW(tbClip, initial ? L"剪贴板: 开" : L"剪贴板: 停");
         positionToolbar();
     }
     void updateClipboardState(bool enabled) {
         clipboardAutoOn = enabled;
-        if (tbClip)
-            SetWindowTextW(tbClip, enabled ? L"剪贴板: 开" : L"剪贴板: 停");
+        if (toolbar)
+            InvalidateRect(toolbar, nullptr, FALSE);
     }
     void setStatusText(const std::string &utf8) {
-        if (!tbStatus || utf8.empty())
+        if (!toolbar || utf8.empty())
             return;
-        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), int(utf8.size()), nullptr, 0);
-        if (n <= 0 || n > 128)
-            return;
-        std::wstring wide(size_t(n), L'\0');
-        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), int(utf8.size()), wide.data(), n);
-        SetWindowTextW(tbStatus, wide.c_str());
+        statusText = ad::fluent::wide(utf8);
+        if (toolbarExpanded)
+            InvalidateRect(toolbar, nullptr, FALSE);
     }
     void resumeAfterResize() {
         if (suspended)
@@ -620,7 +649,8 @@ class Window {
         if (!remote.good() || !IsWindow(hwnd))
             return false;
 #ifndef AD_PATTERN_ONLY
-        if (toolbarExpanded && collapseAt && GetTickCount64() >= collapseAt) {
+        if (toolbarExpanded && !chrome.menu.visible() && pressed == blank && collapseAt &&
+            GetTickCount64() >= collapseAt) {
             POINT pt{};
             GetCursorPos(&pt);
             RECT tr{};

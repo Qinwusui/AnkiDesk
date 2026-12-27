@@ -1,7 +1,7 @@
 #pragma once
 #include "display_windows.hpp"
-// Only the output explicitly approved with this session's local picker may
-// start duplication. No fallback to a different monitor on topology change.
+#include "share_notice_windows.hpp"
+// A capture is bound to one output and a live, visible local stop surface.
 class Share {
     using Texture = video::ComPtr<ID3D11Texture2D>;
     video::ComPtr<ID3D11Device> device;
@@ -10,50 +10,15 @@ class Share {
     Texture staging;
     const ad::display::WindowsDisplay &display;
     ad::display::DesktopPixels sampling;
-    HWND indicator = nullptr;
+    ad::notice::Panel indicator;
     unsigned sourceW = 0, sourceH = 0;
     bool initialized = false, resizePending = false;
     DWORD waitForFrame = 12;
     ULONGLONG lastSubmit = 0;
-    static LRESULT CALLBACK handle(HWND h, UINT m, WPARAM w, LPARAM l) {
-        if (m == WM_CLOSE || m == WM_DISPLAYCHANGE || (m == WM_COMMAND && LOWORD(w) == 1)) {
-            DestroyWindow(h);
-            return 0;
-        }
-        return DefWindowProcW(h, m, w, l);
-    }
-    void startIndicator(bool control) {
-        WNDCLASSW wc{};
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpfnWndProc = handle;
-        wc.lpszClassName = L"AnkiDeskShareNotice";
-        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-        t::require(RegisterClassW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
-        const auto caption =
-            std::wstring(control ? L"AnkiDesk · 键鼠控制中 · " : L"AnkiDesk · 只读共享 · ") + display.label();
-        indicator = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, caption.c_str(), WS_CAPTION | WS_SYSMENU,
-                                    display.screen.x + 16, display.screen.y + 16, 350, 92, nullptr, nullptr,
-                                    wc.hInstance, nullptr);
-        t::require(indicator);
-        const UINT dpi = GetDpiForWindow(indicator);
-        t::require(dpi > 0);
-        auto px = [dpi](int value) { return MulDiv(value, dpi, 96); };
-        RECT window{0, 0, px(336), px(52)};
-        t::require(AdjustWindowRectExForDpi(&window, WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOPMOST, dpi));
-        t::require(SetWindowPos(indicator, HWND_TOPMOST, display.screen.x + px(16), display.screen.y + px(16),
-                                window.right - window.left, window.bottom - window.top, SWP_NOACTIVATE));
-        auto button =
-            CreateWindowExW(0, L"BUTTON", L"停止共享", WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON, px(9), px(6),
-                            px(318), px(38), indicator, reinterpret_cast<HMENU>(1), wc.hInstance, nullptr);
-        t::require(button);
-        ShowWindow(indicator, SW_SHOWNOACTIVATE);
-        UpdateWindow(indicator);
-    }
-
   public:
     unsigned width = 0, height = 0;
-    Share(bool control, ad::control::VideoProfile profile, const ad::display::WindowsDisplay &approved,
-          bool multiple = false)
+    Share(ad::notice::Session &session, ad::control::VideoProfile profile,
+          const ad::display::WindowsDisplay &approved, bool multiple = false)
         : display(approved), sampling(display.screen.w, display.screen.h, display.rotation) {
         if (multiple)
             waitForFrame = 0;
@@ -66,31 +31,30 @@ class Share {
         t::require(width >= 16 && height >= 16);
         video::check(D3D11CreateDevice(display.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                        D3D11_SDK_VERSION, &device, nullptr, &context));
-        try {
-            startIndicator(control);
-            t::require(pump());
-            video::check(display.output->DuplicateOutput(device.Get(), &source));
-            DXGI_OUTDUPL_DESC desc{};
-            source->GetDesc(&desc);
-            t::require(display.orientation(desc.Rotation) == display.rotation &&
-                       desc.ModeDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
-        } catch (...) {
-            if (indicator && IsWindow(indicator))
-                DestroyWindow(indicator);
-            throw;
-        }
+        t::require(indicator.open(session, display.monitor) && pump());
+        video::check(display.output->DuplicateOutput(device.Get(), &source));
+        DXGI_OUTDUPL_DESC desc{};
+        source->GetDesc(&desc);
+        t::require(display.orientation(desc.Rotation) == display.rotation &&
+                   desc.ModeDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM);
     }
-    ~Share() {
-        if (indicator && IsWindow(indicator))
-            DestroyWindow(indicator);
-    }
+    void stats(unsigned fps10, unsigned kbps) { indicator.update(width, height, fps10, kbps); }
+    void refreshNotice() { indicator.refresh(); }
     bool pump() {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        return IsWindowVisible(indicator) && !IsIconic(indicator) && display.current();
+        if (!indicator.visible()) {
+            std::cerr << "host stop: notice unavailable" << std::endl;
+            return false;
+        }
+        if (!display.current()) {
+            std::cerr << "host stop: display no longer current" << std::endl;
+            return false;
+        }
+        return true;
     }
     void resize(unsigned w, unsigned h) {
         t::require(w >= 16 && h >= 16 && w <= sourceW && h <= sourceH && w <= 3840 && h <= 2160 &&

@@ -26,7 +26,7 @@ windows)
   bash windows-resource.sh ../scripts/windows/native.rc "$out/ankidesk.obj"
   common+=(-Wl,--subsystem,windows "$out/ankidesk.obj")
  fi
- "$d/cross/c++" "${common[@]}" -I"$d/winprefix/include" -I"$d/libsodium-win64/include" -I"$d/prefix/include" "${sources[@]}" agent/tray_windows.cpp "$d/winprefix/lib/libcurl.a" "$d/libsodium-win64/lib/libsodium.a" -lbcrypt -ladvapi32 -lcrypt32 -lsecur32 -lws2_32 -liphlpapi -lpsapi -lshell32 -luser32 -lole32 -luuid -o "$out/AnkiDeskAgent.exe"
+ "$d/cross/c++" "${common[@]}" -I"$d/winprefix/include" -I"$d/libsodium-win64/include" -I"$d/prefix/include" "${sources[@]}" agent/tray_windows.cpp "$d/winprefix/lib/libcurl.a" "$d/libsodium-win64/lib/libsodium.a" -lbcrypt -ladvapi32 -lcrypt32 -lsecur32 -lws2_32 -liphlpapi -lpsapi -lshell32 -luser32 -lgdi32 -ldwmapi -lole32 -luuid -o "$out/AnkiDeskAgent.exe"
  ;;
 *) exit 2;;
 esac

@@ -1,5 +1,6 @@
 #pragma once
 #include "login_item.hpp"
+#include "../ui/menu_windows.hpp"
 #include <windows.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -176,15 +177,13 @@ inline void toggle(HWND parent, State &state, Status shown) {
                                    L"AnkiDesk？\n\n仅在当前用户的启动文件夹添加快捷方式。登录后显示托盘图标，"
                                    L"恢复已有账号，不会授予新的远控或文件权限。系统启动设置优先。"
                                  : L"移除 AnkiDesk 的登录启动快捷方式？当前连接不受影响。";
-        return MessageBoxW(parent, text, L"AnkiDesk · 登录时启动",
-                           MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+        return ad::fluent::Menu::confirm(parent, text);
     };
     auto result = change(
         state, shown, [] { return settings().read(); }, answer,
         [](bool enable) { return settings().write(enable); });
     if (result != Result::changed && result != Result::cancelled && available(state))
-        MessageBoxW(parent, L"无法确认变更，请检查系统启动设置及快捷方式。", L"AnkiDesk",
-                    MB_OK | MB_ICONWARNING);
+        ad::fluent::Menu::confirm(parent, L"无法确认变更，请检查系统启动设置及快捷方式。", false);
 }
 #endif
 } // namespace ad::login

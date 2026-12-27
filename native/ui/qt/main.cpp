@@ -15,7 +15,7 @@
 #include <cstdio>
 #include <utility>
 #ifdef Q_OS_WIN
-#include <windows.h>
+#include "../frame_windows.hpp"
 #else
 #include <QtCore/QSocketNotifier>
 #include <fcntl.h>
@@ -510,12 +510,13 @@ class Bridge final : public QObject {
     }
     Q_INVOKABLE void sendFile(QString owner, QString peer, int rate, bool folder) {
         if (window->isActive() && !owner.isEmpty()) {
+            const auto session = window->property("hostTransferSession").toString();
 #ifdef Q_OS_MACOS
             auto paths = folder ? chooseTransferPaths(true, false) : chooseSendPaths();
 #else
             auto paths = chooseTransferPaths(folder, false);
 #endif
-            sendSelection(owner, peer, rate, std::move(paths), false);
+            sendSelection(owner, peer, rate, std::move(paths), false, session);
         }
     }
     Q_INVOKABLE void sendDraft(QString owner, QString peer, int rate, QStringList paths) {
@@ -533,7 +534,8 @@ class Bridge final : public QObject {
     }
 
   private:
-    void sendSelection(QString owner, QString peer, int rate, QStringList paths, bool paste) {
+    void sendSelection(QString owner, QString peer, int rate, QStringList paths, bool paste,
+                       const QString &hostSession = {}) {
         if (paths.isEmpty())
             return;
         auto clean = localFileDraft(paths);
@@ -546,6 +548,8 @@ class Bridge final : public QObject {
                             {"peer", peer}, {"path", first},
                             {"rate", rate}, {"additional", QJsonArray::fromStringList(clean)},
                             {"paste", paste}, {"owner", owner}};
+        if (!hostSession.isEmpty())
+            command["hostSession"] = hostSession;
         if (QJsonDocument(command).toJson(QJsonDocument::Compact).size() > 12000) {
             window->setProperty("selectionError", true);
             return;
@@ -690,6 +694,11 @@ int main(int argc, char **argv) {
     auto root = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     if (!root)
         return 2;
+#ifdef Q_OS_WIN
+    ad::fluent::Frame frame;
+    if (app.platformName() == "windows" && !frame.attach(reinterpret_cast<HWND>(root->winId())))
+        return 2;
+#endif
     bridge.start(root, started, gui);
     return app.exec();
 }

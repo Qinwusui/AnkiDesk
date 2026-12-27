@@ -11,7 +11,7 @@ b="$w/build/ui/windows-arm64";out="$w/bin/qt-arm64";mkdir -p "$b"
 export ZIG_GLOBAL_CACHE_DIR="$w/zig-cache" ZIG_LOCAL_CACHE_DIR="$w/zig-local"
 flags=(-target aarch64-windows-gnu -std=c++20 -Os -DNDEBUG -DQT_NO_DEBUG -Wno-ignored-attributes
        -I"$b" -I"$inc" -I"$inc/QtCore" -I"$inc/QtGui" -I"$inc/QtQml" -I"$inc/QtQuick")
-libs=("$qt/lib/"libQt6{Quick,Qml,Gui,Network,Core}.dll.a -lole32 -luuid -lshell32)
+libs=("$qt/lib/"libQt6{Quick,Qml,Gui,Network,Core}.dll.a -lole32 -luuid -lshell32 -luser32 -lgdi32 -ladvapi32 -ldwmapi -lcomctl32)
 "$sdk/host/libexec/rcc" --no-compress qt/ui.qrc -o "$b/resources.cpp"
 case ${1:-app} in
  app)

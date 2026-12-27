@@ -35,6 +35,10 @@ Window {
     readonly property var remarkTarget: remarkId ? snapshot.devices.find(d => d.id === remarkId) : null
     property string metricsSession: ""
     property string historyOwner: ""
+    property string hostTransferSession: ""
+    readonly property bool hostTransferOpen: !!hostTransferSession && !!snapshot.canTransfer && desktop.host === true &&
+        desktop.phase === "active" && desktop.sid === hostTransferSession && !!localId
+
     property var sourceDraft: null
     property string searchText: ""
     property bool onlineOnly: false
@@ -103,6 +107,12 @@ Window {
         if (remarkId && !snapshot.devices.some(d => d.id === remarkId)) remarkId = ""
         if (snapshot.status !== "online" || !snapshot.devices.some(d => d.id === detailId)) detailId = ""
         const d = snapshot.desktop || ({})
+        if (d.phase !== "active" || !d.host || d.sid !== hostTransferSession) hostTransferSession = ""
+        if (d.host && d.phase === "active" && d.sid && snapshot.hostTransfers === d.sid && snapshot.canTransfer) {
+            settingsOpen = false; detailId = ""; remarkId = ""; metricsSession = ""; selectionError = false
+            if (historyOwner) closeHistory()
+            hostTransferSession = d.sid
+        }
         if ((d.phase === "password-required" || d.phase === "access-failed") && d.sid && d.sid !== lastPasswordSid && (d.peer || d.connectCode)) {
             lastPasswordSid = d.sid
             passwordTarget = {
@@ -169,7 +179,7 @@ Window {
             requesting: "正在发起连接…",
             negotiating: "正在建立安全通道…",
             selecting: desktop.host ? "正在启动屏幕共享…" : "等待对方画面…",
-            active: desktop.host ? "正在被控 · 远程控制中" : "远程控制中",
+            active: desktop.host ? (desktop.control === false ? "正在共享 · 仅查看" : "正在被控 · 远程控制中") : "远程控制中",
             busy: "对方正在远程会话中，请稍后再试",
             "code-disabled": "对方已关闭连接码接入",
             "not-found": "未找到对应设备或设备已离线",
@@ -313,6 +323,12 @@ Window {
         readonly property var rootController: win
         onLoaded: item.resetFocus()
         source: "qrc:/VideoDetails.qml"
+    }
+    Loader {
+        anchors.fill: parent; z: 18; active: win.hostTransferOpen; focus: active
+        readonly property var rootController: win
+        onLoaded: item.resetFocus()
+        source: "qrc:/HostTransfers.qml"
     }
     Loader {
         id: historyLoader; anchors.fill: parent; z: 12

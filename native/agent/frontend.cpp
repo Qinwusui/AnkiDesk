@@ -143,6 +143,7 @@ void Frontend::forgetAccount() {
     inboxNotice.clear();
     fileSaveNotice.clear();
     historyOpen = false;
+    hostTransfers.clear();
     accessResponse.clear();
     saveRequest.clear();
     saveStatus.clear();
@@ -185,6 +186,12 @@ bool Frontend::inAccount(const std::string &peer) {
     std::lock_guard lock(guard);
     return accountPeers.contains(peer);
 }
+bool Frontend::isCurrentHost(const std::string &sid, const std::string &peer) {
+    std::lock_guard lock(guard);
+    return !sid.empty() && desktop.is_object() && desktop.value("host", false) &&
+           desktop.value("phase", "") == "active" && !desktop.value("holding", false) &&
+           desktop.value("sid", "") == sid && desktop.value("peer", "") == peer;
+}
 bool Frontend::isActiveDesktopPeer(const std::string &peer) {
     std::lock_guard lock(guard);
     for (const auto &d : desktops)
@@ -221,6 +228,12 @@ transfer::VideoPressure Frontend::videoPressure() {
 bool Frontend::selectedDesktop(const std::string &sid) {
     std::lock_guard lock(guard);
     return desktop.is_object() && desktop.value("sid", "") == sid;
+}
+void Frontend::requestHostTransfers(const std::string &sid) {
+    std::lock_guard lock(guard);
+    hostTransfers = sid;
+    dirty = true;
+    requestAttention();
 }
 void Frontend::requestPaste(const std::string &sid) {
     std::lock_guard lock(guard);
@@ -706,6 +719,12 @@ std::string Frontend::snapshot(unsigned serial) {
             }
             if (!isolated && takeover.is_object())
                 result["takeover"] = takeover;
+            if (serial && !hostTransfers.empty()) {
+                if (desktop.is_object() && desktop.value("host", false) &&
+                    desktop.value("phase", "") == "active" && desktop.value("sid", "") == hostTransfers)
+                    result["hostTransfers"] = hostTransfers;
+                hostTransfers.clear();
+            }
             if (serial && !pasteRequest.empty()) {
                 if (Clock::now() < pasteUntil && desktop.is_object() &&
                     desktop.value("phase", "") == "active" && desktop.value("sid", "") == pasteRequest &&

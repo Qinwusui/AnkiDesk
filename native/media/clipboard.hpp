@@ -255,6 +255,7 @@ class Clipboard {
 
   public:
     Pending pending;
+    bool automatic() const { return !closed && autoSync; }
     void configure(bool autoEnabled, bool mobile) {
         autoSync = autoEnabled;
         peerMobile = mobile;

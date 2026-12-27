@@ -1,9 +1,11 @@
 #define UNICODE
 #define _UNICODE
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
 #include <thread>
+#include "../ui/menu_windows.hpp"
 #include "login_item.hpp"
 #ifndef AD_TEST_ORIGIN
 #include "login_windows.hpp"
@@ -124,7 +126,7 @@ LRESULT CALLBACK handle(HWND window, UINT opt, WPARAM w, LPARAM l) {
         AppendMenuW(menu, MF_STRING, logoutAction, L"注销并退出");
         AppendMenuW(menu, MF_STRING, quitAction, L"退出 AnkiDesk");
         SetForegroundWindow(window);
-        auto choice = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, p.x, p.y, 0, window, nullptr);
+        auto choice = ad::fluent::Menu::tray(window, menu, p);
 #ifndef AD_TEST_ORIGIN
         if (choice == loginAction && SUCCEEDED(apartment.result)) {
             ad::login::toggle(window, *t->state, shown);
@@ -152,6 +154,7 @@ bool ad::registeredLoginLaunch() {
 }
 #endif
 int ad::tray(State &state, std::function<void()> work) {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpfnWndProc = handle;

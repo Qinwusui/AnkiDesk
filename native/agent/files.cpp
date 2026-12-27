@@ -1257,6 +1257,12 @@ void FileSessions::command(const Json &msg) {
     }
     FileSession *route = nullptr;
     if (op == "send-file") {
+        // A file picker can outlive the session that opened the host panel.
+        // A later connection, even to the same device, cannot inherit it.
+        if (msg.contains("hostSession") &&
+            (!msg.at("hostSession").is_string() || msg.contains("connectCode") ||
+             !ui.isCurrentHost(msg.at("hostSession").get<std::string>(), msg.value("peer", ""))))
+            return;
         if (!socket.online() || !msg.contains("owner") || msg["owner"] != identity.device)
             return;
         if (msg.contains("connectCode") && msg.at("connectCode").is_string()) {

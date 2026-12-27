@@ -15,6 +15,21 @@ macOS (Apple Silicon) and Windows (x64 primary, ARM64 buildable) share a C++20 +
 
 The small gray text next to a device shows the last four digits of its connection code (or the last four characters of its ID if no code is available). Click the pencil to set a local nickname, or save an empty field to restore the registered name. Nicknames are scoped to the signed-in account and device ID on this computer. Search matches both names and the four displayed characters. Changing the nickname does not rename the remote device or change connection targets.
 
+## Windows: sharing panel and custom window frames
+
+Each shared display has its own draggable panel, initially at the lower right of the work area. After five idle seconds it folds into a status strip. Click the strip to expand it; **固定** keeps it open. **暂停控制** releases held remote keys and buttons without stopping video. **文件传输** opens the transfer panel for the current peer. **停止共享** stops the entire session, including all shared displays. The tray also provides **立即停止共享**.
+
+Folding resizes a visible window; it never minimizes it or disables the capture guard. Loss of the indicator, a changed display configuration, and explicit stop remain terminal. Menus and window chrome use a shared Win32 renderer with DWM materials where available, opaque surfaces on Windows 10 or with transparency disabled, and system colours in high contrast. Native file pickers are intentionally retained.
+
+For unexpected disconnects, correlate the Windows profile's `host.log` (`host start utc_ms`, `host end ms`, `stage`, `reason`) with `AnkiDeskViewer` messages in macOS Console. Durations are milliseconds. A hardware error followed by `encoder software` indicates fallback, not the session end. No credentials, peer names, file paths or clipboard payloads are needed for diagnosis.
+
+To check the Windows chrome, cross-compile this isolated test from the external workspace, then run `FluentTest.exe` on an interactive Windows desktop (not an SSH session desktop). `--render` additionally saves the test windows' own client bitmaps to the working directory. No remote session or desktop capture is used.
+
+```sh
+"$ANKIDESK_WORK_DIR/deps/cross/c++" -std=c++20 -Wall -Wextra native/tests/fluent_windows.cpp \
+  -luser32 -lgdi32 -ldwmapi -lcomctl32 -ladvapi32 -o "$ANKIDESK_WORK_DIR/tmp/FluentTest.exe"
+```
+
 ## macOS viewer: on-screen trackpad
 
 During an authorized control session, tap **触控板：关** in the top toolbar to turn the whole window into a relative trackpad. Tap the handle at the top to reveal the toolbar. The viewer remembers the mode locally. Turn it off to return to absolute mouse input.

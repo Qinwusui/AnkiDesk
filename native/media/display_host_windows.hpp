@@ -94,7 +94,7 @@ void Host::displaySession(const Json &init, const ctl::Grant &proof, const std::
         events.stop();
     };
     auto permit = [&] {
-        if (!control || holding || paused || state.waiting() || !active)
+        if (!control || inputPaused() || holding || paused || state.waiting() || !active)
             return;
         if (!started) {
             events.start([&](const ad::input::Event &event, bool cleanup) {
@@ -144,7 +144,7 @@ void Host::displaySession(const Json &init, const ctl::Grant &proof, const std::
                     slot.source = std::make_unique<Share>();
                     slot.source->display = int(i);
 #else
-                    slot.source = std::make_unique<Share>(control, ctl::VideoProfile{}, approved[i], true);
+                    slot.source = std::make_unique<Share>(notice, ctl::VideoProfile{}, approved[i], true);
 #endif
                 }
                 if (!slot.encoder) {
@@ -177,6 +177,7 @@ void Host::displaySession(const Json &init, const ctl::Grant &proof, const std::
 #ifdef AD_PATTERN_ONLY
     auto sample = origin;
 #endif
+    stage = "multi-display";
     while (live()) {
         for (unsigned n = 0; n < 16 && pending(); n++) {
             auto frame = readFrame();
@@ -212,6 +213,17 @@ void Host::displaySession(const Json &init, const ctl::Grant &proof, const std::
             }
             emit({{"op", paused ? "handoff-paused" : "handoff-resumed"}});
         }
+#ifndef AD_PATTERN_ONLY
+        if (serviceNotice(active, paused, [&](bool pause) {
+                if (pause)
+                    stopEvents();
+                else
+                    permit();
+            }))
+            for (auto &s : slots)
+                if (s.source)
+                    s.source->refreshNotice();
+#endif
         if (holding || paused) {
             until = Clock::now() + 12s;
             Sleep(4);
@@ -272,6 +284,9 @@ void Host::displaySession(const Json &init, const ctl::Grant &proof, const std::
                     if (auto local = publishVideo(slot.meter, metrics, false)) {
                         metrics.implementation = slot.encoder->implementation();
                         stats.record(i, metrics, *local);
+#ifndef AD_PATTERN_ONLY
+                        slot.source->stats(local->fps10, local->kbps);
+#endif
                         rates.load(i, *local);
                     }
                 }

@@ -8,6 +8,7 @@
         <file>DeviceDetails.qml</file>
         <file>DeviceRemark.qml</file>
         <file>VideoDetails.qml</file>
+        <file>HostTransfers.qml</file>
         <file>TransferHistory.qml</file>
         <file>RelinkSource.qml</file>
         <file>Action.qml</file>

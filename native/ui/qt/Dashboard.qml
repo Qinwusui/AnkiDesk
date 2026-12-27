@@ -5,7 +5,7 @@ Rectangle {
     readonly property var win: rootController
     readonly property var snapshot: win.snapshot
     property bool copied: false
-    enabled: !win.settingsOpen && !win.passwordTarget && !win.reviewing && !win.remarkId && !win.metricsOpen && !win.historyOpen && !win.sourceOpen
+    enabled: !win.settingsOpen && !win.passwordTarget && !win.reviewing && !win.remarkId && !win.metricsOpen && !win.historyOpen && !win.sourceOpen && !win.hostTransferOpen
     gradient: Gradient {
         GradientStop { position: 0; color: "#DFF2F6" }
         GradientStop { position: 1; color: "#F2F4FA" }
@@ -33,7 +33,7 @@ Rectangle {
                 Label {
                     id: statusTxt; anchors.centerIn: parent; font.pixelSize: 12; font.weight: Font.DemiBold
                     color: win.hosting ? win.danger : (snapshot.status === "online" ? win.teal : win.muted)
-                    text: win.hosting ? "正在被控" : (snapshot.status === "online" ? "在线" : snapshot.status === "error" ? "连接失败" : "重连中…")
+                    text: win.hosting ? (win.desktop.control === false ? "只读共享" : "正在被控") : (snapshot.status === "online" ? "在线" : snapshot.status === "error" ? "连接失败" : "重连中…")
                 }
             }
             Action {

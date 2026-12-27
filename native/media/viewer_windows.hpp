@@ -101,11 +101,7 @@ class WinViewer {
             pause(h);
         }
     }
-    void showShortcutMenu(HWND hwnd, int x, int y) {
-        if (!actions || !permitted || suspended)
-            return;
-        TrackPopupMenu(actions, TPM_LEFTALIGN | TPM_TOPALIGN, x, y, 0, hwnd, nullptr);
-    }
+    HMENU shortcutMenu() const { return permitted && !suspended ? actions : nullptr; }
     void setDropFiles(std::function<void(const std::vector<std::string> &)> cb) {
         dropFiles = std::move(cb);
     }

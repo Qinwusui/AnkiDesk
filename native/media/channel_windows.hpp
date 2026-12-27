@@ -429,6 +429,7 @@ class Channel : public t::Wire {
     explicit Channel(Mode mode = Mode::file) : desktop(mode != Mode::file), hosting(mode == Mode::host) {}
     int connection() const { return pc; }
     void beganSharing() { streaming = true; }
+    bool usingRelay() const { return selectedRelay; }
     bool stoppedByPeer() const { return streaming && remoteStop; }
     bool alive() const { return !invalid && opened && rtcIsOpen(dc); }
     bool pending() override {

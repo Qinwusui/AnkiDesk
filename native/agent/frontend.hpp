@@ -38,7 +38,7 @@ class Frontend {
     void clearCodeLocked();
     void clearCommandsLocked();
     nlohmann::json permissions = nlohmann::json::object();
-    std::string pasteRequest;
+    std::string pasteRequest, hostTransfers;
     Clock::time_point pasteUntil{};
     nlohmann::json desktop, desktops = nlohmann::json::array();
     nlohmann::json fileLimits, fileHistory, inboxGrants;
@@ -94,6 +94,7 @@ class Frontend {
     bool stopRequested() { return state.stopSharing.exchange(false); }
     transfer::VideoPressure videoPressure();
     bool selectedDesktop(const std::string &sid);
+    void requestHostTransfers(const std::string &sid);
     void requestPaste(const std::string &sid);
     void enqueueDirectFileSend(const std::string &owner, const std::string &peer,
                                const std::vector<std::string> &paths);
@@ -111,6 +112,7 @@ class Frontend {
     bool canTransfer() const { return filesEnabled; }
     bool listed(const std::string &peer);
     bool inAccount(const std::string &peer);
+    bool isCurrentHost(const std::string &sid, const std::string &peer);
     bool isActiveDesktopPeer(const std::string &peer);
     bool isDesktop(const std::string &peer);
     bool mobile(const std::string &peer);

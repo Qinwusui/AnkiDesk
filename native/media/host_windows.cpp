@@ -16,6 +16,45 @@ namespace ctl = ad::control;
 using auth::require;
 struct Host : Channel {
     Host() : Channel(Mode::host) {}
+    const char *stage = "negotiation";
+#ifndef AD_PATTERN_ONLY
+    ad::notice::Session notice;
+    // Only act on UI requests on the owning media thread. This also keeps all
+    // monitors in sync, and keeps a local pause across network recovery.
+    bool serviceNotice(bool active, bool paused, auto inputGate) {
+        bool changed = notice.active != active || notice.holding != (holding || paused) ||
+                       notice.clipboard != exchange.automatic();
+        if (active && !notice.active)
+            notice.started = GetTickCount64();
+        notice.active = active;
+        notice.holding = holding || paused;
+        notice.relay = usingRelay();
+        notice.rtt = pulse.rttMs();
+        if (std::exchange(notice.toggleInput, false) && active && !notice.holding && notice.control) {
+            notice.paused = !notice.paused;
+            if (!notice.paused && pulse.supported())
+                pulse.rotateInput();
+            inputGate(notice.paused);
+            emit({{"op", "host-input"}, { "enabled", !notice.paused }});
+            changed = true;
+        }
+        if (std::exchange(notice.toggleClipboard, false) && active && !notice.holding) {
+            exchange.action({{"op", "clipboard-auto"}, { "enabled", !exchange.automatic() }});
+            changed = true;
+        }
+        notice.clipboard = exchange.automatic();
+        if (std::exchange(notice.transfers, false) && active && !notice.holding)
+            emit({{"op", "host-transfers"}});
+        return changed;
+    }
+#endif
+    bool inputPaused() const {
+#ifdef AD_PATTERN_ONLY
+        return false;
+#else
+        return notice.paused;
+#endif
+    }
     ad::media::DisplayTrackSet displays;
     void displaySession(const Json &init, const ctl::Grant &proof, const std::string &mine,
                         const std::string &theirs);
@@ -93,12 +132,18 @@ struct Host : Channel {
             init, [&](const std::string &frame) { sendFrame(frame); }, [&] { return readFrame(); });
         require(alive());
         emit({{"op", "verified"}, {"relay", relay}});
-        // The preview also requires an interactive, default-deny local display confirmation.
+        stage = "source";
         video::Platform platform;
         const bool control = init.value("allowControl", false);
         ctl::VideoProfile profile{init.at("maxHeight").get<unsigned>(), init.at("maxFps").get<unsigned>(),
                                   init.at("qualityMode").get<unsigned>()};
         require(profile.valid());
+#ifndef AD_PATTERN_ONLY
+        notice.peer = ad::fluent::wide(init.value("peerName", ""));
+        notice.control = control;
+        notice.clipboard = exchange.automatic();
+        notice.relay = relay;
+#endif
         if (init.value("displays", 1u) > 1) {
             require(!profile.mode && profile.height == 1080 && profile.fps == 30);
             displaySession(init, proof, mine, theirs);
@@ -116,7 +161,7 @@ struct Host : Channel {
 #ifdef AD_PATTERN_ONLY
         Share share(profile.width(), profile.height);
 #else
-        Share share(control, profile, display);
+        Share share(notice, profile, display);
         ad::input::WinSink sink(display.screen, display.desktop, display.monitor, display.count);
 #endif
         ad::input::HostInput events(incoming);
@@ -182,6 +227,7 @@ struct Host : Channel {
             }
         };
         while (share.pump() && alive()) {
+            stage = "control";
 #ifdef AD_PATTERN_ONLY
             require(!probe.invalid);
             if (active && probe.ready())
@@ -234,12 +280,14 @@ struct Host : Channel {
                 }
             }
             if (active) {
+                stage = "heartbeat";
                 if (!pulseTick([&](bool paused) {
                         if (paused || pauseForHandoff) {
                             events.stop();
                             encoder->interrupt();
                         } else {
-                            events.resume();
+                            if (!inputPaused())
+                                events.resume();
                             next = Clock::now();
                             keyframe = true;
                         }
@@ -253,13 +301,22 @@ struct Host : Channel {
                     encoder->interrupt();
                     if (!pausedForHandoff) {
                         pulse.rotateInput();
-                        if (!holding)
+                        if (!holding && !inputPaused())
                             events.resume();
                         next = Clock::now();
                         keyframe = true;
                     }
                     emit({{"op", pausedForHandoff ? "handoff-paused" : "handoff-resumed"}});
                 }
+#ifndef AD_PATTERN_ONLY
+                if (serviceNotice(active, pausedForHandoff, [&](bool pause) {
+                        if (pause)
+                            events.stop();
+                        else
+                            events.resume();
+                    }))
+                    share.refreshNotice();
+#endif
                 if (holding || pausedForHandoff) {
                     meter.reset();
                     adaptive.suspend();
@@ -269,6 +326,7 @@ struct Host : Channel {
 #ifdef AD_PATTERN_ONLY
                 require(events.drain([&] { return alive(); }));
 #else
+                stage = "input";
                 require(events.drain([&] { return alive() && share.pump(); }));
 #endif
             }
@@ -281,6 +339,9 @@ struct Host : Channel {
                     GetTickCount64() - lastEstimate.load() < 4000 ? availableKbps.load() : 0;
                 counts.codecMicros = encoder->codecMicros();
                 if (auto sample = publishVideo(meter, counts)) {
+#ifndef AD_PATTERN_ONLY
+                    share.stats(sample->fps10, sample->kbps);
+#endif
                     localLoad = *sample;
                     localLoad.busy = GetTickCount64() - lastInteraction.load() < 1500;
                 }
@@ -289,6 +350,7 @@ struct Host : Channel {
                 Sleep(1);
                 continue;
             }
+            stage = "encoder";
             encoder->pump(transmit);
             if (Clock::now() < next) {
                 // If the next capture is imminent, let it overlap the last
@@ -300,7 +362,9 @@ struct Host : Channel {
             }
             next = std::max(next + std::chrono::microseconds(1000000 / fps), Clock::now());
             auto pixels = encoder->writable();
+            stage = "capture";
             if (!share.next(tick++, keyframe.load(), pixels)) {
+                stage = "encoder";
                 encoder->poll(transmit);
                 continue;
             }
@@ -312,6 +376,7 @@ struct Host : Channel {
                 encoder->poll([&](t::View bytes) { pendingUnit.assign(bytes.begin(), bytes.end()); }, 29);
             if (!alive() || !share.pump())
                 break;
+            stage = "submit";
             encoder->submit(pixels, keyframe.exchange(false), fps, target.kbps, transmit);
             if (!pendingUnit.empty()) {
                 transmit(pendingUnit);
@@ -348,16 +413,39 @@ int main(int argc, char **argv) {
     rtcInitLogger(RTC_LOG_NONE, [](rtcLogLevel, const char *) {});
     Host host;
     int status = 0;
+    bool ownerClosed = false;
+    const auto started = GetTickCount64();
+    std::cerr << "host start utc_ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::system_clock::now().time_since_epoch())
+                     .count()
+              << std::endl;
     try {
         host.run();
     } catch (const std::exception &) {
         // A stop can win while submit/send/drain is in flight. The HostInput
         // destructor above has already released all locally owned keys.
-        status = host.stoppedByPeer() ? 0 : 3;
+        DWORD n = 0;
+        if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &n, nullptr)) {
+            auto error = GetLastError();
+            ownerClosed = error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED;
+        }
+        status = host.stoppedByPeer() || ownerClosed ? 0 : 3;
 #ifdef AD_PATTERN_ONLY
-        std::cerr << (status ? "worker failure" : "peer disconnect during submit") << std::endl;
+        if (!ownerClosed)
+            std::cerr << (status ? "worker failure" : "peer disconnect during submit") << std::endl;
 #endif
     }
+    // Bounded, non-sensitive diagnostics. Never log SDP, peer names,
+    // clipboard contents, input events, file paths or exception text.
+    std::cerr << "host end ms=" << GetTickCount64() - started << " stage=" << host.stage << " reason="
+              << (ownerClosed            ? "agent-closed"
+                  : host.stoppedByPeer() ? "peer"
+                  : host.pulse.expired() ? "heartbeat-timeout"
+                  : !host.alive()        ? "transport"
+                  : status               ? "worker-error"
+                                         : "local-stop")
+              << std::endl;
     host.stop();
     rtcCleanup();
     try {
