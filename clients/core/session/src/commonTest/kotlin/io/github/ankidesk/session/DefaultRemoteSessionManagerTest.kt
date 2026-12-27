@@ -353,6 +353,7 @@ class DefaultRemoteSessionManagerTest {
                     host.hostStatus.first { it.requireAccessPassword }
                     controller.connect("host-1", "Host", "", false)
                     assertTrue(controller.sessionState.first { it.phase == RemoteSessionPhase.Failed }.passwordRequired)
+                    host.hostStatus.first { it.activeSessionId == null }
                     assertEquals(
                         beforeRequire,
                         host.hostStatus.value.temporaryPassword!!
@@ -536,7 +537,8 @@ class DefaultRemoteSessionManagerTest {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
                 withTimeout(10_000L) {
-                    val bus = FakeSignalingBus()
+                    // A failed controller state can be observed before the host receives SessionEnded.
+                    val bus = FakeSignalingBus().apply { controllerEndDelayMs = 25L }
                     val hostAdapter = RecordingHostAdapter()
                     val mesh = FakeWebRtcPair()
                     val host = DefaultRemoteSessionManager(bus.forHost(), mesh.engine(true), hostAdapter, { "host-1" }, scope)
@@ -548,9 +550,12 @@ class DefaultRemoteSessionManagerTest {
                         DefaultRemoteSessionManager(bus.forController(), mesh.engine(false), RecordingHostAdapter(), { "ctrl-1" }, scope)
                     val outcomes = CopyOnWriteArrayList<ConnectionPasswordResult>()
                     repeat(5) { attempt ->
-                        ctrl.connectWithPasswordResult("host-1", "Win10", "wrong-pass-$attempt", false) { result, _ -> outcomes += result }
+                        assertTrue(
+                            ctrl.connectWithPasswordResult("host-1", "Win10", "wrong-pass-$attempt", false) { result, _ -> outcomes += result },
+                        )
                         val failed = ctrl.sessionState.first { it.phase == RemoteSessionPhase.Failed }
                         assertFalse(failed.retryAvailable)
+                        assertFalse(failed.hostBusy, "Previous session was still active on attempt $attempt")
                         assertEquals(attempt < 4, failed.passwordRejected)
                         if (attempt == 4) {
                             assertTrue(
@@ -560,6 +565,7 @@ class DefaultRemoteSessionManagerTest {
                         }
                         // Inject unauthorized input onto pre-auth channel: must be dropped!
                         mesh.ctrlChannels["input"]?.send(RemoteInputCommand.Text("evil").encodeToChannelBytes(1L).second)
+                        host.hostStatus.first { it.activeSessionId == null }
                     }
                     assertEquals(listOf(1, 2, 3, 4, 5), bus.authFailures)
                     assertEquals(List(4) { ConnectionPasswordResult.Rejected }, outcomes.toList())
