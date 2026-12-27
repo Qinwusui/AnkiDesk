@@ -1,6 +1,7 @@
 package io.github.ankidesk.ui.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,8 @@ import io.github.ankidesk.domain.device.DevicePlatform
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIconButton
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiSwitch
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTextField
@@ -124,14 +127,23 @@ internal fun FileTransferPanel(graph: AnkiAppGraph, panel: FilePanelState, local
             Modifier
                 .widthIn(max = 640.dp)
                 .fillMaxWidth()
+                .border(1.dp, AnkiTheme.colors.borderStrong, RoundedCornerShape(AnkiTheme.dimens.radius))
                 .onPreviewKeyEvent { panel.key(it, null) }
                 .fileDrop(panel::add),
         ) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnkiText(label("文件传输", "Files"), Modifier.weight(1f), style = AnkiTheme.typography.title)
-                    SmallButton(if (settings) label("返回", "Back") else label("设置", "Settings")) { settings = !settings }
-                    SmallButton(label("收起", "Hide")) { panel.visible = false }
+                    AnkiIconButton(
+                        icon = if (settings) AnkiIconType.Back else AnkiIconType.Settings,
+                        contentDescription = if (settings) label("返回", "Back") else label("设置", "Settings"),
+                        onClick = { settings = !settings },
+                    )
+                    AnkiIconButton(
+                        icon = AnkiIconType.Close,
+                        contentDescription = label("收起", "Hide"),
+                        onClick = { panel.visible = false },
+                    )
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (request != null) {
@@ -293,8 +305,13 @@ private fun FileTaskRow(panel: FilePanelState, task: FileTask, peers: List<Devic
         }
     val title = if (task.outgoing) "↑ $peer" else "↓ $peer"
     val remaining = if (task.speed > 0) " · ${((task.total - task.bytes).coerceAtLeast(0) / task.speed)} s" else ""
+    val taskShape = RoundedCornerShape(12.dp)
     Column(
-        Modifier.fillMaxWidth().background(AnkiTheme.colors.primary.copy(alpha = .055f), RoundedCornerShape(14.dp)).padding(12.dp),
+        Modifier
+            .fillMaxWidth()
+            .background(AnkiTheme.colors.surfaceInput, taskShape)
+            .border(1.dp, AnkiTheme.colors.border, taskShape)
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         AnkiText("$title · ${task.name.ifEmpty{label("准备中","Preparing")}}", style = AnkiTheme.typography.label)

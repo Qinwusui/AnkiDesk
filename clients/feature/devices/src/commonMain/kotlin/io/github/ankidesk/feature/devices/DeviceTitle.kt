@@ -40,6 +40,7 @@ import io.github.ankidesk.domain.device.Device
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIcon
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTextField
 import io.github.ankidesk.ui.designsystem.AnkiTheme
@@ -47,11 +48,7 @@ import io.github.ankidesk.ui.designsystem.AnkiTheme
 @Composable
 internal fun QuickConnectDevice(device: Device, state: DevicesUiState, strings: DevicesStrings, onIntent: (DevicesIntent) -> Unit) {
     val shape = RoundedCornerShape(AnkiTheme.dimens.radius)
-    DeviceTitle(
-        device,
-        state,
-        strings,
-        onIntent,
+    Row(
         Modifier
             .widthIn(max = 320.dp)
             .clip(shape)
@@ -59,8 +56,13 @@ internal fun QuickConnectDevice(device: Device, state: DevicesUiState, strings: 
             .border(1.dp, AnkiTheme.colors.border, shape)
             .clickable(role = Role.Button) {
                 onIntent(DevicesIntent.ConnectDevice(device.id, device.name, "", displays = 1))
-            }.padding(horizontal = 12.dp, vertical = 2.dp),
-    )
+            }.padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        AnkiIcon(platformIcon(device.platform), tint = AnkiTheme.colors.primary, size = 16.dp)
+        DeviceTitle(device, state, strings, onIntent)
+    }
 }
 
 @Composable
@@ -135,7 +137,7 @@ private fun RemarkDialog(original: String, remark: String, strings: DevicesStrin
     val value = field.text.toString().trim()
     val valid = validRemark(value)
     Dialog(onDismissRequest = onDismiss) {
-        AnkiCard(Modifier.fillMaxWidth()) {
+        AnkiCard(Modifier.fillMaxWidth().border(1.dp, AnkiTheme.colors.borderStrong, RoundedCornerShape(AnkiTheme.dimens.radius))) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 AnkiText(strings.text("编辑设备备注", "Edit device nickname"), style = AnkiTheme.typography.title)
                 AnkiText(original, color = AnkiTheme.colors.textSecondary)

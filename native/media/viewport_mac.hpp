@@ -1,6 +1,7 @@
 #pragma once
 #include "window_placement.hpp"
 #include "trackpad_mac.hpp"
+#include "../ui/desktop_theme.hpp"
 #include <array>
 #include <atomic>
 #include <string>
@@ -84,59 +85,134 @@
     }
     return self;
 }
+- (BOOL)isDarkToolbar {
+    return ad::theme::isDark();
+}
+- (void)styleSymbol:(NSButton *)btn name:(NSString *)symbol imageOnly:(BOOL)only {
+    if (@available(macOS 11.0, *)) {
+        NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:btn.title];
+        if (img) {
+            auto cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
+            btn.image = [img imageWithSymbolConfiguration:cfg];
+            btn.imagePosition = only ? NSImageOnly : NSImageLeft;
+        }
+    }
+}
+- (void)styleButton:(NSButton *)btn tone:(int)tone {
+    if (!btn)
+        return;
+    const BOOL dark = [self isDarkToolbar];
+    btn.wantsLayer = YES;
+    btn.layer.borderWidth = 1.0;
+    if (tone == 3) { // danger
+        btn.layer.backgroundColor = (dark ? [NSColor colorWithRed:0.863 green:0.149 blue:0.149 alpha:1.0]
+                                          : [NSColor colorWithRed:0.784 green:0.118 blue:0.118 alpha:1.0]).CGColor;
+        btn.layer.borderColor = btn.layer.backgroundColor;
+        btn.contentTintColor = NSColor.whiteColor;
+    } else if (tone == 1) { // active teal
+        btn.layer.backgroundColor = (dark ? [NSColor colorWithRed:0.063 green:0.157 blue:0.153 alpha:1.0]
+                                          : [NSColor colorWithRed:0.906 green:0.961 blue:0.953 alpha:1.0]).CGColor;
+        btn.layer.borderColor = (dark ? [NSColor colorWithRed:0.114 green:0.353 blue:0.329 alpha:1.0]
+                                      : [NSColor colorWithRed:0.659 green:0.863 blue:0.839 alpha:1.0]).CGColor;
+        btn.contentTintColor = dark ? [NSColor colorWithRed:0.078 green:0.722 blue:0.651 alpha:1.0]
+                                    : [NSColor colorWithRed:0.047 green:0.455 blue:0.424 alpha:1.0];
+    } else if (tone == 2) { // warning paused
+        btn.layer.backgroundColor = (dark ? [NSColor colorWithRed:0.157 green:0.122 blue:0.055 alpha:1.0]
+                                          : [NSColor colorWithRed:0.996 green:0.957 blue:0.902 alpha:1.0]).CGColor;
+        btn.layer.borderColor = (dark ? [NSColor colorWithRed:0.541 green:0.369 blue:0.086 alpha:1.0]
+                                      : [NSColor colorWithRed:0.902 green:0.729 blue:0.400 alpha:1.0]).CGColor;
+        btn.contentTintColor = dark ? [NSColor colorWithRed:0.961 green:0.620 blue:0.043 alpha:1.0]
+                                    : [NSColor colorWithRed:0.706 green:0.325 blue:0.035 alpha:1.0];
+    } else { // neutral matte button
+        btn.layer.backgroundColor = (dark ? [NSColor colorWithRed:0.118 green:0.137 blue:0.169 alpha:1.0]
+                                          : [NSColor colorWithRed:0.945 green:0.957 blue:0.965 alpha:1.0]).CGColor;
+        btn.layer.borderColor = (dark ? [NSColor colorWithRed:0.169 green:0.192 blue:0.235 alpha:1.0]
+                                      : [NSColor colorWithRed:0.835 green:0.867 blue:0.894 alpha:1.0]).CGColor;
+        btn.contentTintColor = dark ? [NSColor colorWithRed:0.835 green:0.867 blue:0.894 alpha:1.0]
+                                    : [NSColor colorWithRed:0.067 green:0.086 blue:0.098 alpha:1.0];
+    }
+}
+- (void)applyToolbarTheme {
+    const BOOL dark = [self isDarkToolbar];
+    if (toolbarHandle) {
+        toolbarHandle.layer.backgroundColor = (dark ? [NSColor colorWithRed:0.078 green:0.090 blue:0.110 alpha:0.96]
+                                                    : [NSColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.98]).CGColor;
+        toolbarHandle.layer.borderColor = (dark ? [NSColor colorWithRed:0.078 green:0.722 blue:0.651 alpha:0.75]
+                                                : [NSColor colorWithRed:0.047 green:0.455 blue:0.424 alpha:0.75]).CGColor;
+    }
+    if (toolbarPill) {
+        toolbarPill.appearance = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        toolbarPill.layer.backgroundColor = (dark ? [NSColor colorWithRed:0.078 green:0.090 blue:0.110 alpha:0.96]
+                                                  : [NSColor colorWithRed:1.0 green:1.0 blue:1.0 alpha:0.98]).CGColor;
+        toolbarPill.layer.borderColor = (dark ? [NSColor colorWithRed:0.169 green:0.192 blue:0.235 alpha:1.0]
+                                              : [NSColor colorWithRed:0.835 green:0.867 blue:0.894 alpha:1.0]).CGColor;
+    }
+    if (statusLabel) {
+        statusLabel.textColor = dark ? [NSColor colorWithRed:0.929 green:0.945 blue:0.949 alpha:1.0]
+                                     : [NSColor colorWithRed:0.067 green:0.086 blue:0.098 alpha:1.0];
+    }
+    [self styleButton:clipButton tone:clipboardAutoOn ? 1 : 2];
+    [self styleButton:fileButton tone:0];
+    [self styleButton:disconnectButton tone:3];
+    [self styleButton:padButton tone:padEnabled ? 1 : 0];
+    [self styleButton:dragButton tone:pad.dragging() ? 1 : 0];
+    [self styleButton:action tone:[self controlling] ? 1 : 0];
+}
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self applyToolbarTheme];
+}
 - (NSButton *)makePillButton:(NSString *)title width:(CGFloat)width action:(SEL)sel danger:(BOOL)danger {
-    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, width, 24)];
+    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, width, 26)];
     btn.title = title;
     btn.bordered = NO;
     btn.wantsLayer = YES;
-    btn.layer.cornerRadius = 11;
-    btn.layer.backgroundColor = danger
-                                    ? [NSColor colorWithRed:0.78 green:0.22 blue:0.18 alpha:0.92].CGColor
-                                    : [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    btn.layer.cornerRadius = 13;
     btn.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
-    btn.contentTintColor = NSColor.whiteColor;
     btn.target = self;
     btn.action = sel;
+    [self styleButton:btn tone:danger ? 3 : 0];
     return btn;
 }
 - (void)buildToolbar {
     toolbarHandle = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 76, 8)];
     toolbarHandle.wantsLayer = YES;
     toolbarHandle.layer.cornerRadius = 4;
-    toolbarHandle.layer.backgroundColor = [NSColor colorWithWhite:0.12 alpha:0.72].CGColor;
-    toolbarHandle.layer.borderWidth = 0.5;
-    toolbarHandle.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.28].CGColor;
+    toolbarHandle.layer.borderWidth = 1.0;
     toolbarHandle.hidden = YES;
     NSClickGestureRecognizer *expand = [[NSClickGestureRecognizer alloc] initWithTarget:self
                                                                                  action:@selector(expandToolbar)];
     [toolbarHandle addGestureRecognizer:expand];
     [self addSubview:toolbarHandle];
 
-    toolbarPill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 34)];
+    toolbarPill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 36)];
     toolbarPill.wantsLayer = YES;
-    toolbarPill.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    toolbarPill.layer.cornerRadius = 17;
-    toolbarPill.layer.backgroundColor = [NSColor colorWithWhite:0.09 alpha:0.86].CGColor;
+    toolbarPill.layer.cornerRadius = 18;
     toolbarPill.layer.borderWidth = 1.0;
-    toolbarPill.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.18].CGColor;
 
     statusLabel = [NSTextField labelWithString:@"连接中"];
     statusLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
-    statusLabel.textColor = [NSColor colorWithWhite:0.92 alpha:1.0];
     statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [toolbarPill addSubview:statusLabel];
 
-    clipButton = [self makePillButton:@"剪贴板: 开" width:74 action:@selector(onToggleClipboard:) danger:NO];
+    clipButton = [self makePillButton:@"剪贴板: 开" width:32 action:@selector(onToggleClipboard:) danger:NO];
+    clipButton.toolTip = @"双向剪贴板同步：开";
+    [self styleSymbol:clipButton name:@"doc.on.clipboard" imageOnly:YES];
     clipButton.hidden = YES;
     [toolbarPill addSubview:clipButton];
 
-    fileButton = [self makePillButton:@"发文件" width:56 action:@selector(onSendFile:) danger:NO];
+    fileButton = [self makePillButton:@"发文件" width:32 action:@selector(onSendFile:) danger:NO];
+    fileButton.toolTip = @"发送文件或文件夹";
+    [self styleSymbol:fileButton name:@"arrow.up.doc" imageOnly:YES];
     fileButton.hidden = YES;
     [toolbarPill addSubview:fileButton];
 
-    disconnectButton = [self makePillButton:@"断开" width:46 action:@selector(onDisconnect:) danger:YES];
+    disconnectButton = [self makePillButton:@"断开" width:58 action:@selector(onDisconnect:) danger:YES];
+    disconnectButton.toolTip = @"断开远程会话";
+    [self styleSymbol:disconnectButton name:@"phone.down.fill" imageOnly:NO];
     [toolbarPill addSubview:disconnectButton];
 
+    [self applyToolbarTheme];
     [self addSubview:toolbarPill];
     [self layoutToolbar];
 }
@@ -152,9 +228,9 @@
         NSView *view;
         CGFloat width, height;
     };
-    Slot items[] = {{remoteDisplays, 118, 26}, {statusLabel, 0, 16}, {clipButton, 74, 28},
-                    {fileButton, 56, 28}, {shortcutMenu, 92, 26}, {padButton, 86, 30},
-                    {dragButton, 54, 30}, {action, 92, 28}, {disconnectButton, 46, 28}};
+    Slot items[] = {{remoteDisplays, 118, 26}, {statusLabel, 0, 16}, {clipButton, 32, 28},
+                    {fileButton, 32, 28}, {shortcutMenu, 92, 26}, {padButton, 98, 28},
+                    {dragButton, 62, 28}, {action, 98, 28}, {disconnectButton, 58, 28}};
     CGFloat fixed = 18, controls = 0;
     for (const auto &slot : items) {
         if (slot.view && !slot.view.hidden) {
@@ -205,6 +281,7 @@
                                                    repeats:NO];
 }
 - (void)expandToolbar {
+    [self applyToolbarTheme];
     if (!toolbarExpanded) {
         toolbarExpanded = YES;
         [self layoutToolbar];
@@ -237,9 +314,8 @@
 - (void)onToggleClipboard:(id)sender {
     clipboardAutoOn = !clipboardAutoOn;
     clipButton.title = clipboardAutoOn ? @"剪贴板: 开" : @"剪贴板: 停";
-    clipButton.layer.backgroundColor = clipboardAutoOn
-                                           ? [NSColor colorWithWhite:1.0 alpha:0.14].CGColor
-                                           : [NSColor colorWithRed:0.65 green:0.42 blue:0.12 alpha:0.8].CGColor;
+    clipButton.toolTip = clipboardAutoOn ? @"双向剪贴板同步：开" : @"双向剪贴板同步：停";
+    [self styleButton:clipButton tone:clipboardAutoOn ? 1 : 2];
     if (toggleClipboard)
         toggleClipboard(clipboardAutoOn);
     [self.window makeFirstResponder:self];
@@ -291,15 +367,16 @@
     toggleClipboard = std::move(cb);
     clipboardAutoOn = enabled;
     clipButton.title = enabled ? @"剪贴板: 开" : @"剪贴板: 停";
+    clipButton.toolTip = enabled ? @"双向剪贴板同步：开" : @"双向剪贴板同步：停";
+    [self styleButton:clipButton tone:enabled ? 1 : 2];
     clipButton.hidden = !bool(toggleClipboard);
     [self layoutToolbar];
 }
 - (void)updateClipboardState:(BOOL)autoEnabled {
     clipboardAutoOn = autoEnabled;
     clipButton.title = autoEnabled ? @"剪贴板: 开" : @"剪贴板: 停";
-    clipButton.layer.backgroundColor = autoEnabled
-                                           ? [NSColor colorWithWhite:1.0 alpha:0.14].CGColor
-                                           : [NSColor colorWithRed:0.65 green:0.42 blue:0.12 alpha:0.8].CGColor;
+    clipButton.toolTip = autoEnabled ? @"双向剪贴板同步：开" : @"双向剪贴板同步：停";
+    [self styleButton:clipButton tone:autoEnabled ? 1 : 2];
 }
 - (void)updateToolbarMetrics:(NSString *)summary {
     if (statusLabel && summary.length) {
@@ -631,6 +708,7 @@
     NSString *title = pad.dragging() ? @"松开" : @"拖动";
     if (![dragButton.title isEqual:title])
         dragButton.title = title;
+    [self styleButton:dragButton tone:pad.dragging() ? 1 : 0];
     const BOOL visible = control && padEnabled && !NSIsEmptyRect(self.bounds);
     if (screenPad.enabled != visible)
         screenPad.enabled = visible;
@@ -680,8 +758,7 @@
     [self cancelPad];
     padEnabled = value;
     padButton.title = value ? @"触控板：开" : @"触控板：关";
-    padButton.layer.backgroundColor = value ? [NSColor colorWithRed:0.0 green:0.43 blue:0.44 alpha:0.95].CGColor
-                                            : [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    [self styleButton:padButton tone:value ? 1 : 0];
     [self refreshPad];
     [self layoutToolbar];
 }
@@ -716,9 +793,11 @@
     [self handlePad:sender.sample first:sender.state == NSGestureRecognizerStateBegan mouse:NO];
 }
 - (void)installPad {
-    padButton = [self makePillButton:@"触控板" width:86 action:@selector(togglePad:) danger:NO];
+    padButton = [self makePillButton:@"触控板" width:98 action:@selector(togglePad:) danger:NO];
+    [self styleSymbol:padButton name:@"hand.point.up.left" imageOnly:NO];
     padButton.toolTip = @"虚拟触控板：单指移动、轻点左键、长按或双指轻点右键、轻点两次后拖动、双指滚动或捏合缩放";
-    dragButton = [self makePillButton:@"拖动" width:54 action:@selector(togglePadDrag:) danger:NO];
+    dragButton = [self makePillButton:@"拖动" width:62 action:@selector(togglePadDrag:) danger:NO];
+    [self styleSymbol:dragButton name:@"hand.tap" imageOnly:NO];
     dragButton.toolTip = @"按住远端左键，滑动移动指针，轻点或按「松开」结束";
     [toolbarPill addSubview:padButton];
     [toolbarPill addSubview:dragButton];
@@ -747,6 +826,7 @@
                  object:self.window];
 
     action = [self makePillButton:@"控制中" width:92 action:@selector(toggleControl:) danger:NO];
+    [self styleSymbol:action name:@"pause.circle" imageOnly:NO];
     [toolbarPill addSubview:action];
 
     shortcutMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 92, 22) pullsDown:YES];
@@ -784,7 +864,8 @@
     [self refreshPad];
     shortcutMenu.enabled = remote.enabled();
     action.title = @"控制中  F8";
-    action.layer.backgroundColor = [NSColor colorWithRed:0.0 green:0.43 blue:0.44 alpha:0.95].CGColor;
+    [self styleButton:action tone:1];
+    [self styleSymbol:action name:@"pause.circle" imageOnly:NO];
     self.window.title = screenName ? [NSString stringWithFormat:@"AnkiDesk · %@", screenName]
                                    : @"AnkiDesk · 远程控制";
 }
@@ -801,7 +882,8 @@
     if (!action)
         return;
     action.title = userPausedControl ? @"仅查看  F8" : @"启用控制  F8";
-    action.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    [self styleButton:action tone:0];
+    [self styleSymbol:action name:@"play.circle" imageOnly:NO];
     if (!suspended)
         self.window.title = screenName ? [NSString stringWithFormat:@"AnkiDesk · %@ · 仅查看", screenName]
                                        : @"AnkiDesk · 远程控制（仅查看）";

@@ -287,5 +287,12 @@ class Frame {
         return SetWindowPos(h, nullptr, 0, 0, 0, 0,
                             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
     }
+    void refreshTheme() {
+        if (!hwnd)
+            return;
+        material();
+        draw();
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+    }
 };
 } // namespace ad::fluent

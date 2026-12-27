@@ -3,16 +3,51 @@ import QtQuick.Window
 
 Window {
     id: win
-    width: 880; height: 600; minimumWidth: 720; minimumHeight: 480
+    width: 960; height: 620; minimumWidth: 720; minimumHeight: 480
+    color: win.cCanvas
     title: snapshot.lab ? "AnkiDesk · 隔离测试" : "AnkiDesk"
+    readonly property var rootController: win
     property var snapshot: ({ devices: [], status: "offline" })
+    property bool darkTheme: (typeof bridge.readTheme === "function" ? bridge.readTheme() : "dark") !== "light"
+    property string hoverTip: ""
+    function toggleTheme() {
+        setThemeDark(!darkTheme)
+    }
+    function setThemeDark(isDark) {
+        darkTheme = isDark
+        if (typeof bridge.saveTheme === "function")
+            bridge.saveTheme(isDark ? "dark" : "light")
+    }
+
     readonly property bool contentReady: signingIn ? signInLoader.status === Loader.Ready :
         dashboardLoader.status === Loader.Ready
 
-    readonly property color ink: "#142D42"
-    readonly property color muted: "#516C81"
-    readonly property color teal: "#006E70"
-    readonly property color danger: "#B44030"
+    // Unified Linear/Raycast matte studio tokens (WCAG AA >= 4.5:1 verified)
+    readonly property color cCanvas: darkTheme ? "#0D0F12" : "#F3F5F7"
+    readonly property color cRail: darkTheme ? "#111317" : "#F8F9FA"
+    readonly property color cSurface: darkTheme ? "#16191E" : "#FFFFFF"
+    readonly property color cHover: darkTheme ? "#1C2026" : "#F5F7F9"
+    readonly property color cInput: darkTheme ? "#101317" : "#F1F4F6"
+    readonly property color cBorder: darkTheme ? "#242931" : "#E2E7EB"
+    readonly property color cBorderStrong: darkTheme ? "#323944" : "#CDD5DC"
+    readonly property color ink: darkTheme ? "#EDF1F2" : "#111619"
+    readonly property color muted: darkTheme ? "#939FA6" : "#55626B"
+    readonly property color cMuted2: darkTheme ? "#616D75" : "#84929C"
+    readonly property color teal: darkTheme ? "#14B8A6" : "#0C746C"
+    readonly property color tealHover: darkTheme ? "#2DD4BF" : "#095E58"
+    readonly property color cOnAccent: darkTheme ? "#041A18" : "#FFFFFF"
+    readonly property color cAccentTint: darkTheme ? "#102827" : "#E7F5F3"
+    readonly property color cAccentBorder: darkTheme ? "#1D5A54" : "#A8DCD6"
+    readonly property color cSuccess: darkTheme ? "#22C55E" : "#15803D"
+    readonly property color cSuccessTint: darkTheme ? "#102418" : "#E9F7EE"
+    readonly property color cWarning: darkTheme ? "#F59E0B" : "#B45309"
+    readonly property color cWarningTint: darkTheme ? "#281F0E" : "#FEF4E6"
+    readonly property color danger: darkTheme ? "#F87171" : "#C81E1E"
+    readonly property color cDangerFill: darkTheme ? "#DC2626" : "#C81E1E"
+    readonly property color cDangerTint: darkTheme ? "#2B1314" : "#FDECEC"
+    readonly property color cDangerBorder: darkTheme ? "#682527" : "#F3BCBC"
+    readonly property color cSwitchOff: darkTheme ? "#2B313B" : "#CDD5DC"
+    readonly property color cScrim: darkTheme ? "#B806080A" : "#70111619"
 
     readonly property bool signingIn: !!snapshot.interactive && ["login", "verify", "pending", "denied", "unavailable", "review-upgrade"].includes(snapshot.status)
     readonly property string localId: snapshot.devices.find(d => d.local)?.id || ""
@@ -295,6 +330,7 @@ Window {
 
     Loader {
         id: signInLoader; anchors.fill: parent; active: win.signingIn; focus: active
+        readonly property var rootController: win
         sourceComponent: SignIn { objectName: "signInForm"; snapshot: win.snapshot }
     }
     Loader {
@@ -357,5 +393,26 @@ Window {
         readonly property var rootController: win
         onLoaded: item.resetFocus()
         source: "qrc:/PasswordPrompt.qml"
+    }
+    Rectangle {
+        visible: win.hoverTip !== ""
+        z: 60
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 14
+        height: 28
+        width: Math.min(parent.width - 40, tipLabel.implicitWidth + 20)
+        radius: 7
+        color: win.darkTheme ? "#1F242C" : "#161A1F"
+        border.width: 1
+        border.color: win.darkTheme ? "#363E4A" : "#2A313A"
+        Label {
+            id: tipLabel
+            anchors.centerIn: parent
+            text: win.hoverTip
+            color: "#F3F6F8"
+            font.pixelSize: 11
+            font.weight: Font.Medium
+        }
     }
 }

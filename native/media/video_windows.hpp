@@ -76,19 +76,19 @@ class Window {
         ad::fluent::Canvas c(toolbar, dc, r.right, r.bottom, glass);
         auto &t = c.color;
         if (!toolbarExpanded) {
-            c.fill(r, t.accent, 5);
+            c.fill(r, t.card, 4, t.accent);
             return;
         }
-        c.fill(r, t.bg, 12, t.line);
+        c.fill(r, t.card, 18, t.line);
         c.text(buttons[status], statusText, t.ink, 12, true, DT_CENTER);
         if (choices > 1)
-            c.button(buttons[screens], L"远端屏幕", hover == screens);
+            c.iconButton(buttons[screens], ad::fluent::IconKind::display, hover == screens);
         if (onToggleClipboard)
-            c.button(buttons[clip], clipboardAutoOn ? L"剪贴板: 开" : L"剪贴板: 关", hover == clip);
+            c.iconButton(buttons[clip], ad::fluent::IconKind::clipboard, hover == clip, false, clipboardAutoOn);
         if (onDropFiles)
-            c.button(buttons[files], L"发文件", hover == files);
-        c.button(buttons[keys], L"按键", hover == keys);
-        c.button(buttons[disconnect], L"断开", hover == disconnect, true);
+            c.iconButton(buttons[files], ad::fluent::IconKind::fileUp, hover == files);
+        c.iconButton(buttons[keys], ad::fluent::IconKind::keys, hover == keys);
+        c.iconButton(buttons[disconnect], ad::fluent::IconKind::disconnect, hover == disconnect, true);
     }
     void activateTool(Tool id) {
         POINT at{buttons[id].left, buttons[id].bottom + 6};
@@ -222,6 +222,8 @@ class Window {
     void expandToolbar() {
         toolbarExpanded = true;
         collapseAt = GetTickCount64() + 2500;
+        if (toolbar && IsWindow(toolbar))
+            glass = ad::fluent::backdrop(toolbar);
         positionToolbar();
     }
     void positionToolbar() {
@@ -240,28 +242,28 @@ class Window {
         int w = px(76), h = px(8);
         buttons = {};
         if (toolbarExpanded) {
-            int x = px(7);
+            int x = px(8);
             auto place = [&](Tool id, int width) {
                 buttons[id] = ad::fluent::rect(x, px(6), px(width), px(30));
                 x += px(width + 5);
             };
             int fixed =
-                14 + 55 + 57 + (choices > 1 ? 83 : 0) + (onToggleClipboard ? 95 : 0) + (onDropFiles ? 69 : 0);
-            place(status, std::clamp(MulDiv(rc.right, 96, dpi) - fixed, 70, 172));
+                16 + 35 + 35 + (choices > 1 ? 35 : 0) + (onToggleClipboard ? 35 : 0) + (onDropFiles ? 35 : 0);
+            place(status, std::clamp(MulDiv(rc.right, 96, dpi) - fixed, 72, 184));
             if (choices > 1)
-                place(screens, 78);
+                place(screens, 30);
             if (onToggleClipboard)
-                place(clip, 90);
+                place(clip, 30);
             if (onDropFiles)
-                place(files, 64);
-            place(keys, 50);
-            place(disconnect, 52);
-            w = x + px(2);
+                place(files, 30);
+            place(keys, 30);
+            place(disconnect, 30);
+            w = x + px(3);
             h = px(42);
         }
-        SetWindowPos(toolbar, HWND_TOP, origin.x + (rc.right - w) / 2, origin.y + px(6), w, h,
+        SetWindowPos(toolbar, HWND_TOP, origin.x + (rc.right - w) / 2, origin.y + px(8), w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        ad::fluent::shape(toolbar, w, h, px(toolbarExpanded ? 12 : 4), glass);
+        ad::fluent::shape(toolbar, w, h, px(toolbarExpanded ? 18 : 4), glass);
         InvalidateRect(toolbar, nullptr, FALSE);
     }
     double pinchDistance = 0;

@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -138,7 +137,7 @@ internal fun SessionVirtualKeyboard(
     val shiftActive = HID_LEFT_SHIFT in keys.latched
     LaunchedEffect(sessionId) { keys.reset() }
     val shape = RoundedCornerShape(if (compactLandscape) 14.dp else 18.dp)
-    val bgAlpha = if (translucent) 0.52f else 0.86f
+    val bgAlpha = if (translucent) 0.72f else 1f
     val rowGap = if (compactLandscape) 3.dp else 4.dp
     val maxWidthDp = if (compactLandscape) 860.dp else 760.dp
     val outerHorizontal = if (compactLandscape) 6.dp else 8.dp
@@ -152,8 +151,8 @@ internal fun SessionVirtualKeyboard(
             .widthIn(max = maxWidthDp)
             .fillMaxWidth()
             .clip(shape)
-            .background(Color(0xFF101520).copy(alpha = bgAlpha))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), shape)
+            .background(AnkiTheme.colors.surface.copy(alpha = bgAlpha))
+            .border(1.dp, AnkiTheme.colors.borderStrong, shape)
             // Consume unconsumed touches inside the keyboard surface so gaps between keys do not hit the remote screen.
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -281,7 +280,11 @@ private fun KeyCap(
     compact: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val bg = if (selected) AnkiTheme.colors.primary else Color.White.copy(alpha = 0.16f)
+    val colors = AnkiTheme.colors
+    val shape = RoundedCornerShape(if (compact) 7.dp else 8.dp)
+    val bg = if (selected) colors.primary else colors.surfaceInput
+    val borderColor = if (selected) colors.primary else colors.border
+    val fg = if (selected) colors.onPrimary else colors.textPrimary
     val minWidth = if (compact) 28.dp else 34.dp
     val minHeight = if (compact) 29.dp else 36.dp
     val horizontalPad = if (compact) 4.dp else 6.dp
@@ -294,14 +297,15 @@ private fun KeyCap(
         }
     Box(
         modifier
-            .clip(RoundedCornerShape(if (compact) 7.dp else 8.dp))
+            .clip(shape)
             .background(bg)
+            .border(1.dp, borderColor, shape)
             .semantics { this.selected = selected }
             .then(interactionModifier)
             .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
             .padding(horizontal = horizontalPad, vertical = verticalPad),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(label, style = AnkiTheme.typography.label.copy(color = Color.White), maxLines = 1)
+        BasicText(label, style = AnkiTheme.typography.label.copy(color = fg), maxLines = 1)
     }
 }

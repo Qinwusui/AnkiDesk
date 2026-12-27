@@ -3,6 +3,7 @@ package io.github.ankidesk.ui.designsystem
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -11,7 +12,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.dp
 import com.composeunstyled.DialogPanel
 import com.composeunstyled.Scrim
@@ -41,9 +41,9 @@ fun AnkiDialog(
             modifier =
                 modifier
                     .widthIn(max = 420.dp)
-                    .shadow(elevation = dimens.cardElevation * 2, shape = shape, clip = false)
                     .clip(shape)
                     .background(colors.surface)
+                    .border(1.dp, colors.borderStrong, shape)
                     .padding(dimens.spaceLarge),
             paneTitle = title,
             enter = fadeIn(),

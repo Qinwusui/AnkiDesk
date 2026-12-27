@@ -54,7 +54,7 @@ fun AnkiTextField(
         modifier =
             modifier
                 .clip(shape)
-                .background(if (enabled) colors.surface else colors.background)
+                .background(if (enabled) colors.surfaceInput else colors.background)
                 .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.border, shape)
                 .padding(horizontal = dimens.spaceMedium),
         enabled = enabled,

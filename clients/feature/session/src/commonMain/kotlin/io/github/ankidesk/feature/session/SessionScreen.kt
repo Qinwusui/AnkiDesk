@@ -59,6 +59,7 @@ import io.github.ankidesk.domain.session.ConnectionPasswordKind
 import io.github.ankidesk.domain.session.RemoteSessionPhase
 import io.github.ankidesk.domain.session.VideoQualityPreset
 import io.github.ankidesk.ui.designsystem.AnkiText
+import io.github.ankidesk.ui.designsystem.AnkiTheme
 import io.github.ankidesk.webrtc.RemoteVideoSink
 import io.github.ankidesk.webrtc.VideoSurface
 import kotlin.math.roundToInt
@@ -348,7 +349,7 @@ private fun FlushLandscapeAccessoryBar(strip: @Composable () -> Unit, modifier: 
     Box(
         modifier
             .fillMaxWidth()
-            .background(Color(0xFF101520))
+            .background(AnkiTheme.colors.surface)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -364,7 +365,7 @@ private fun FlushLandscapeAccessoryBar(strip: @Composable () -> Unit, modifier: 
             Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(Color.White.copy(alpha = 0.14f))
+                .background(AnkiTheme.colors.borderStrong)
                 .align(Alignment.TopCenter),
         )
         Box(

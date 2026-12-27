@@ -2,12 +2,10 @@ package io.github.ankidesk.feature.devices
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -31,6 +29,9 @@ import io.github.ankidesk.domain.session.MIN_HOST_PASSWORD_LENGTH
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIcon
+import io.github.ankidesk.ui.designsystem.AnkiIconButton
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiSwitch
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTextField
@@ -77,6 +78,7 @@ internal fun ConnectByCodeCard(
                 Modifier.fillMaxWidth(),
                 enabled = !hosting && normalized != null,
                 variant = AnkiButtonVariant.Primary,
+                icon = AnkiIconType.Connect,
             )
         }
     }
@@ -133,9 +135,12 @@ internal fun LocalHostControlCard(
             if (mac) strings.text("打开辅助功能", "Open Accessibility") else strings.hostOpenAccessibilityButton,
             onOpenAccessibilitySettings,
         )
-        AnkiButton(strings.text("重新检查就绪状态", "Check readiness again"), {
-            onIntent(DevicesIntent.RefreshHostReadiness)
-        }, variant = AnkiButtonVariant.Secondary)
+        AnkiButton(
+            strings.text("重新检查", "Check readiness again"),
+            { onIntent(DevicesIntent.RefreshHostReadiness) },
+            variant = AnkiButtonVariant.Secondary,
+            icon = AnkiIconType.Refresh,
+        )
         HostPasswordCard(hostStatus, strings, onIntent, saveState)
     }
 }
@@ -158,17 +163,17 @@ private fun ConnectCodeHostCard(
                 SelectionContainer(Modifier.weight(1f)) {
                     AnkiText(formatted, style = AnkiTheme.typography.title)
                 }
-                AnkiButton(
-                    strings.text("复制", "Copy"),
-                    { device?.connectCode?.takeIf(String::isNotBlank)?.let { clipboard.setText(AnnotatedString(it)) } },
+                AnkiIconButton(
+                    icon = AnkiIconType.Copy,
+                    contentDescription = strings.text("复制", "Copy"),
+                    onClick = { device?.connectCode?.takeIf(String::isNotBlank)?.let { clipboard.setText(AnnotatedString(it)) } },
                     enabled = !device?.connectCode.isNullOrBlank(),
-                    variant = AnkiButtonVariant.Secondary,
                 )
-                AnkiButton(
-                    strings.text("换一个", "Rotate"),
-                    { onIntent(DevicesIntent.RotateConnectCode) },
+                AnkiIconButton(
+                    icon = AnkiIconType.Refresh,
+                    contentDescription = strings.text("换一个", "Rotate"),
+                    onClick = { onIntent(DevicesIntent.RotateConnectCode) },
                     enabled = !busy && device != null,
-                    variant = AnkiButtonVariant.Secondary,
                 )
             }
             AccessSwitchRow(
@@ -297,11 +302,11 @@ private fun HostPermissionCard(title: String, status: String, hint: String, read
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.size(9.dp).background(tint, CircleShape))
+                AnkiIcon(if (ready) AnkiIconType.Shield else AnkiIconType.Display, tint = tint, size = 18.dp)
                 AnkiText(title, Modifier.weight(1f), style = AnkiTheme.typography.label)
                 AnkiText(
                     status,
-                    Modifier.background(tint.copy(alpha = 0.1f), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
+                    Modifier.background(tint.copy(alpha = 0.12f), CircleShape).padding(horizontal = 12.dp, vertical = 5.dp),
                     color = tint,
                 )
             }
@@ -364,6 +369,7 @@ internal fun RemoteConnectSection(
             modifier = Modifier.fillMaxWidth(),
             enabled = canConnect,
             variant = AnkiButtonVariant.Primary,
+            icon = AnkiIconType.Connect,
         )
     }
 }

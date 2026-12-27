@@ -9,6 +9,7 @@
 #include <QtGui/QClipboard>
 #include "device_remarks.hpp"
 #include "file_draft.hpp"
+#include "../desktop_theme.hpp"
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlContext>
 #include <QtQuick/QQuickWindow>
@@ -46,6 +47,7 @@ class Bridge final : public QObject {
     QQuickWindow *window = nullptr;
 #ifdef Q_OS_WIN
     QTimer timer;
+    ad::fluent::Frame *windowFrame = nullptr;
 #endif
     int serial = 0, count = 0, lastSerial = 0;
     // Render callbacks may be on another thread. A queued swap for a prior
@@ -212,6 +214,23 @@ class Bridge final : public QObject {
     }
 
   public:
+#ifdef Q_OS_WIN
+    void setFrame(ad::fluent::Frame *frame) { windowFrame = frame; }
+#endif
+    Q_INVOKABLE QString readTheme() {
+        return QString::fromStdString(ad::theme::readMode());
+    }
+    Q_INVOKABLE bool saveTheme(const QString &mode) {
+        const auto m = mode.toStdString();
+        if (m != "dark" && m != "light" && m != "system")
+            return false;
+        const bool ok = ad::theme::saveMode(m);
+#ifdef Q_OS_WIN
+        if (windowFrame)
+            windowFrame->refreshTheme();
+#endif
+        return ok;
+    }
     Q_INVOKABLE QVariantMap readDeviceRemarks(const QString &owner) {
         return deviceRemarks::read(deviceRemarks::file(), owner);
     }
@@ -698,6 +717,7 @@ int main(int argc, char **argv) {
     ad::fluent::Frame frame;
     if (app.platformName() == "windows" && !frame.attach(reinterpret_cast<HWND>(root->winId())))
         return 2;
+    bridge.setFrame(&frame);
 #endif
     bridge.start(root, started, gui);
     return app.exec();

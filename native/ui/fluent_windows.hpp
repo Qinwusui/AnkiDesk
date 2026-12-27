@@ -6,6 +6,7 @@
 #endif
 #include <windows.h>
 #include <dwmapi.h>
+#include "desktop_theme.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -22,32 +23,34 @@ inline bool contrast() {
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
            (hc.dwFlags & HCF_HIGHCONTRASTON);
 }
+enum class IconKind { display, clipboard, fileUp, keys, disconnect, pause, play };
 struct Theme {
     bool high = contrast();
-    COLORREF bg = high ? GetSysColor(COLOR_WINDOW) : RGB(242, 247, 250);
-    COLORREF card = high ? bg : RGB(255, 255, 255);
-    COLORREF line = high ? GetSysColor(COLOR_WINDOWTEXT) : RGB(205, 220, 228);
-    COLORREF ink = high ? GetSysColor(COLOR_WINDOWTEXT) : RGB(23, 45, 62);
-    COLORREF muted = high ? ink : RGB(71, 98, 116);
-    COLORREF accent = high ? GetSysColor(COLOR_HIGHLIGHT) : RGB(0, 110, 112);
-    COLORREF onAccent = high ? GetSysColor(COLOR_HIGHLIGHTTEXT) : RGB(255, 255, 255);
-    COLORREF hover = high ? accent : RGB(217, 235, 240);
-    COLORREF danger = high ? accent : RGB(180, 59, 47);
+    bool dark = !high && ad::theme::isDark();
+    COLORREF bg = high ? GetSysColor(COLOR_WINDOW) : dark ? RGB(13, 15, 18) : RGB(243, 245, 247);
+    COLORREF card = high ? bg : dark ? RGB(22, 25, 30) : RGB(255, 255, 255);
+    COLORREF line = high ? GetSysColor(COLOR_WINDOWTEXT) : dark ? RGB(36, 41, 49) : RGB(226, 231, 235);
+    COLORREF ink = high ? GetSysColor(COLOR_WINDOWTEXT) : dark ? RGB(237, 241, 242) : RGB(17, 22, 25);
+    COLORREF muted = high ? ink : dark ? RGB(147, 159, 166) : RGB(85, 98, 107);
+    COLORREF accent = high ? GetSysColor(COLOR_HIGHLIGHT) : dark ? RGB(20, 184, 166) : RGB(12, 116, 108);
+    COLORREF onAccent = high ? GetSysColor(COLOR_HIGHLIGHTTEXT) : dark ? RGB(4, 26, 24) : RGB(255, 255, 255);
+    COLORREF hover = high ? accent : dark ? RGB(28, 32, 38) : RGB(235, 240, 243);
+    COLORREF danger = high ? accent : dark ? RGB(220, 38, 38) : RGB(200, 30, 30);
+    COLORREF accentTint = high ? accent : dark ? RGB(16, 40, 39) : RGB(231, 245, 243);
     COLORREF onHover() const { return high ? onAccent : ink; }
 };
-inline bool backdrop(HWND h, int material = 3) {
-    // DWMWA_SYSTEMBACKDROP_TYPE: transient (Acrylic) or main window (Mica).
-    // Older DWM rejects the attribute. Always keep an opaque, legible fallback.
-    DWORD enabled = 1, n = sizeof(enabled);
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                 L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &enabled, &n);
-    if (contrast() || !enabled || GetSystemMetrics(SM_REMOTESESSION))
-        material = 1;
+inline bool backdrop(HWND h, int /*material*/ = 1) {
+    // Unified Linear/Raycast matte surfaces: keep DWM rounded corners & dark-mode attribute
+    // with 100% opaque crisp surfaces matching Qt and mobile clients.
+    const BOOL darkMode = Theme().dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(h, 20, &darkMode, sizeof(darkMode));
     const int round = 2;
     DwmSetWindowAttribute(h, 33, &round, sizeof(round));
-    const bool glass = SUCCEEDED(DwmSetWindowAttribute(h, 38, &material, sizeof(material))) && material != 1;
-    MARGINS margin{glass ? -1 : 0, 0, 0, 0};
-    return SUCCEEDED(DwmExtendFrameIntoClientArea(h, &margin)) && glass;
+    const int none = 1;
+    DwmSetWindowAttribute(h, 38, &none, sizeof(none));
+    MARGINS margin{0, 0, 0, 0};
+    DwmExtendFrameIntoClientArea(h, &margin);
+    return false;
 }
 inline void shape(HWND h, int w, int height, int radius, bool glass) {
     if (glass) {
@@ -171,16 +174,83 @@ class Canvas {
         DeleteObject(pen);
     }
     void button(RECT r, std::wstring_view label, bool hot, bool danger = false, bool active = false) {
-        auto bg = danger   ? (hot && !color.high ? RGB(149, 43, 34) : color.danger)
-                  : active ? color.accent
+        auto bg = danger   ? (hot && !color.high ? RGB(239, 68, 68) : color.danger)
+                  : active ? color.accentTint
                   : hot    ? color.hover
                            : color.card;
-        fill(r, bg, 7, danger || active ? bg : color.line);
-        text(r, label,
-             danger || active ? color.onAccent
-             : hot            ? color.onHover()
-                              : color.ink,
-             13, true, DT_CENTER);
+        auto edge = danger ? color.danger : active ? color.accent : color.line;
+        auto fg = danger   ? RGB(255, 255, 255)
+                  : active ? color.accent
+                  : hot    ? color.onHover()
+                           : color.ink;
+        fill(r, bg, 8, edge);
+        text(r, label, fg, 13, true, DT_CENTER);
+    }
+    void iconButton(RECT r, IconKind kind, bool hot, bool danger = false, bool active = false) {
+        auto bg = danger   ? (hot && !color.high ? RGB(239, 68, 68) : color.danger)
+                  : active ? color.accentTint
+                  : hot    ? color.hover
+                           : color.card;
+        auto edge = danger ? color.danger : active ? color.accent : color.line;
+        auto fg = danger   ? RGB(255, 255, 255)
+                  : active ? color.accent
+                  : hot    ? color.onHover()
+                           : color.ink;
+        fill(r, bg, 14, edge);
+        icon(r, kind, fg);
+    }
+    void icon(RECT r, IconKind kind, COLORREF ink) {
+        const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+        const int s = std::max(1, scale(1));
+        auto pen = CreatePen(PS_SOLID, std::max(1, scale(14) / 10), ink);
+        auto nullBrush = GetStockObject(NULL_BRUSH);
+        auto priorPen = SelectObject(dc, pen);
+        auto priorBrush = SelectObject(dc, nullBrush);
+        auto pt = [&](int dx, int dy) { return POINT{cx + dx * s, cy + dy * s}; };
+        auto seg = [&](int x1, int y1, int x2, int y2) {
+            MoveToEx(dc, pt(x1, y1).x, pt(x1, y1).y, nullptr);
+            LineTo(dc, pt(x2, y2).x, pt(x2, y2).y);
+        };
+        switch (kind) {
+        case IconKind::display:
+            RoundRect(dc, cx - 7 * s, cy - 5 * s, cx + 7 * s, cy + 3 * s, 3 * s, 3 * s);
+            seg(-3, 6, 3, 6);
+            seg(0, 3, 0, 6);
+            break;
+        case IconKind::clipboard:
+            RoundRect(dc, cx - 5 * s, cy - 5 * s, cx + 5 * s, cy + 7 * s, 3 * s, 3 * s);
+            RoundRect(dc, cx - 2 * s, cy - 7 * s, cx + 2 * s, cy - 4 * s, 2 * s, 2 * s);
+            break;
+        case IconKind::fileUp:
+            RoundRect(dc, cx - 5 * s, cy - 6 * s, cx + 5 * s, cy + 6 * s, 2 * s, 2 * s);
+            seg(0, 3, 0, -2);
+            seg(-2, 0, 0, -2);
+            seg(2, 0, 0, -2);
+            break;
+        case IconKind::keys:
+            RoundRect(dc, cx - 7 * s, cy - 4 * s, cx + 7 * s, cy + 4 * s, 3 * s, 3 * s);
+            seg(-4, -1, -3, -1);
+            seg(0, -1, 1, -1);
+            seg(3, -1, 4, -1);
+            seg(-3, 2, 3, 2);
+            break;
+        case IconKind::disconnect:
+            seg(-4, -4, 4, 4);
+            seg(-4, 4, 4, -4);
+            break;
+        case IconKind::pause:
+            seg(-2, -4, -2, 4);
+            seg(2, -4, 2, 4);
+            break;
+        case IconKind::play:
+            seg(-3, -4, 4, 0);
+            seg(4, 0, -3, 4);
+            seg(-3, 4, -3, -4);
+            break;
+        }
+        SelectObject(dc, priorBrush);
+        SelectObject(dc, priorPen);
+        DeleteObject(pen);
     }
 };
 inline bool registerWindow(const wchar_t *name, WNDPROC proc) {

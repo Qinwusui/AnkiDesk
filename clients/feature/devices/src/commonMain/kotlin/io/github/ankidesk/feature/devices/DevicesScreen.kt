@@ -1,6 +1,5 @@
 package io.github.ankidesk.feature.devices
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +31,8 @@ import io.github.ankidesk.domain.session.VideoQualityPreset
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIconType
+import io.github.ankidesk.ui.designsystem.AnkiParticleBackground
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTheme
 
@@ -66,75 +67,80 @@ fun DevicesScreen(
     LaunchedEffect(store, state.selectedDeviceId) {
         state.selectedDeviceId?.let { store.dispatch(DevicesIntent.SavedPassword(it)) }
     }
-    BoxWithConstraints(
-        modifier
-            .fillMaxSize()
-            .background(AnkiTheme.colors.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding()
-            .padding(16.dp),
-    ) {
-        val navLayout =
-            when {
-                maxWidth >= 840.dp && maxHeight >= 480.dp -> DevicesNavLayout.Sidebar
-                maxWidth >= 600.dp && maxHeight >= 480.dp -> DevicesNavLayout.Rail
-                else -> DevicesNavLayout.BottomBar
-            }
-        val focusDetails = maxHeight < 260.dp && page == DevicesPage.Devices && requestedDeviceId != null
-        val compactEditing = maxHeight < 260.dp
-        val onNavigate: (DevicesPage) -> Unit = {
-            page = it
-            requestedDeviceId = null
-        }
-        val showTransfers = page == DevicesPage.Devices && transferCount != null && maxHeight >= 320.dp
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (navLayout == DevicesNavLayout.BottomBar) 0.dp else 16.dp)) {
-            if (navLayout == DevicesNavLayout.Sidebar) {
-                DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.Sidebar, Modifier.width(188.dp).fillMaxHeight())
-            } else if (navLayout == DevicesNavLayout.Rail) {
-                DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.Rail, Modifier.width(92.dp).fillMaxHeight())
-            }
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (showTransfers) {
-                    val count = if (transferCount == 0) "" else " · $transferCount"
-                    val label = strings.text("文件传输", "File transfer") + count
-                    AnkiButton(label, {
-                        onTransfer(requestedDeviceId ?: state.selectedDeviceId)
-                    }, Modifier.fillMaxWidth(), variant = AnkiButtonVariant.Secondary)
+    AnkiParticleBackground(modifier = modifier) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(16.dp),
+        ) {
+            val navLayout =
+                when {
+                    maxWidth >= 840.dp && maxHeight >= 480.dp -> DevicesNavLayout.Sidebar
+                    maxWidth >= 600.dp && maxHeight >= 480.dp -> DevicesNavLayout.Rail
+                    else -> DevicesNavLayout.BottomBar
                 }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    DevicesPageContent(
-                        page = page,
-                        state = state,
-                        strings = strings,
-                        onIntent = store::dispatch,
-                        requestedDeviceId = requestedDeviceId,
-                        onDetailsRequest = { requestedDeviceId = it },
-                        isZh = isZh,
-                        onToggleLanguage = onToggleLanguage,
-                        darkTheme = darkTheme,
-                        onToggleTheme = onToggleTheme,
-                        onRequestScreenCapture = onRequestScreenCapture,
-                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                        hostAccessSaveState = hostAccessSaveState,
-                        platformSettings = platformSettings,
-                        navigation =
-                            if (compactEditing && !focusDetails) {
-                                { DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.BottomBar) }
-                            } else {
-                                null
-                            },
-                        qualityPreset = qualityPreset,
-                        onQualityPresetChanged = onQualityPresetChanged,
-                        autoClipboard = autoClipboard,
-                        onAutoClipboardChanged = onAutoClipboardChanged,
-                        orientationLock = orientationLock,
-                        onOrientationLockChanged = onOrientationLockChanged,
-                        displayScaleMode = displayScaleMode,
-                        onDisplayScaleModeChanged = onDisplayScaleModeChanged,
-                    )
+            val focusDetails = maxHeight < 260.dp && page == DevicesPage.Devices && requestedDeviceId != null
+            val compactEditing = maxHeight < 260.dp
+            val onNavigate: (DevicesPage) -> Unit = {
+                page = it
+                requestedDeviceId = null
+            }
+            val showTransfers = page == DevicesPage.Devices && transferCount != null && maxHeight >= 320.dp
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(if (navLayout == DevicesNavLayout.BottomBar) 0.dp else 16.dp)) {
+                if (navLayout == DevicesNavLayout.Sidebar) {
+                    DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.Sidebar, Modifier.width(188.dp).fillMaxHeight())
+                } else if (navLayout == DevicesNavLayout.Rail) {
+                    DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.Rail, Modifier.width(92.dp).fillMaxHeight())
                 }
-                if (navLayout == DevicesNavLayout.BottomBar && !focusDetails && !compactEditing) {
-                    DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.BottomBar)
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (showTransfers) {
+                        val count = if (transferCount == 0) "" else " · $transferCount"
+                        val label = strings.text("文件传输", "File transfer") + count
+                        AnkiButton(
+                            label,
+                            { onTransfer(requestedDeviceId ?: state.selectedDeviceId) },
+                            Modifier.fillMaxWidth(),
+                            variant = AnkiButtonVariant.Secondary,
+                            icon = AnkiIconType.Transfer,
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        DevicesPageContent(
+                            page = page,
+                            state = state,
+                            strings = strings,
+                            onIntent = store::dispatch,
+                            requestedDeviceId = requestedDeviceId,
+                            onDetailsRequest = { requestedDeviceId = it },
+                            isZh = isZh,
+                            onToggleLanguage = onToggleLanguage,
+                            darkTheme = darkTheme,
+                            onToggleTheme = onToggleTheme,
+                            onRequestScreenCapture = onRequestScreenCapture,
+                            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                            hostAccessSaveState = hostAccessSaveState,
+                            platformSettings = platformSettings,
+                            navigation =
+                                if (compactEditing && !focusDetails) {
+                                    { DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.BottomBar) }
+                                } else {
+                                    null
+                                },
+                            qualityPreset = qualityPreset,
+                            onQualityPresetChanged = onQualityPresetChanged,
+                            autoClipboard = autoClipboard,
+                            onAutoClipboardChanged = onAutoClipboardChanged,
+                            orientationLock = orientationLock,
+                            onOrientationLockChanged = onOrientationLockChanged,
+                            displayScaleMode = displayScaleMode,
+                            onDisplayScaleModeChanged = onDisplayScaleModeChanged,
+                        )
+                    }
+                    if (navLayout == DevicesNavLayout.BottomBar && !focusDetails && !compactEditing) {
+                        DevicesNavigation(page, onNavigate, strings, state, DevicesNavLayout.BottomBar)
+                    }
                 }
             }
         }
@@ -167,7 +173,12 @@ internal fun DeviceDiscovery(
                 Modifier.fillMaxSize().verticalScroll(detailScroll),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                AnkiButton(strings.text("返回设备列表", "Back to devices"), { onDetailsRequest(null) }, variant = AnkiButtonVariant.Secondary)
+                AnkiButton(
+                    strings.text("返回列表", "Back to devices"),
+                    { onDetailsRequest(null) },
+                    variant = AnkiButtonVariant.Secondary,
+                    icon = AnkiIconType.Back,
+                )
                 if (state.devices.any { it.id == requestedDeviceId }) {
                     DeviceDetailPane(
                         state.copy(selectedDeviceId = requestedDeviceId),

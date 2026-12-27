@@ -2,17 +2,20 @@ package io.github.ankidesk.feature.devices
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.ankidesk.domain.device.Device
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTheme
 
@@ -36,7 +39,10 @@ internal fun DeviceDetailPane(
                 verticalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.spaceMedium),
             ) {
                 if (showError) PageError(state.issue, strings)
-                DeviceTitle(device, state, strings, onIntent, detail = true)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PlatformAvatar(device.platform, device.online)
+                    DeviceTitle(device, state, strings, onIntent, Modifier.weight(1f), detail = true)
+                }
                 AnkiText(
                     listOfNotNull(
                         device.name.takeIf { device.id in state.remarks },
@@ -65,6 +71,7 @@ internal fun DeviceDetailPane(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = state.busyDeviceId != device.id,
                         variant = AnkiButtonVariant.Danger,
+                        icon = AnkiIconType.Trash,
                     )
                 }
                 if (onClose != null) {
@@ -73,6 +80,7 @@ internal fun DeviceDetailPane(
                         onClick = onClose,
                         modifier = Modifier.fillMaxWidth(),
                         variant = AnkiButtonVariant.Secondary,
+                        icon = AnkiIconType.Close,
                     )
                 }
             }

@@ -44,7 +44,8 @@ import io.github.ankidesk.ui.app.LocalAppChinese
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
-import io.github.ankidesk.ui.designsystem.AnkiSwitch
+import io.github.ankidesk.ui.designsystem.AnkiIcon
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTheme
 
@@ -118,7 +119,6 @@ class MainActivity : ComponentActivity() {
                 graph = graph,
                 renderRemoteSession = false,
                 platformSettings = {
-                    AndroidStartupCard()
                     AndroidDownloadFolderCard(graph)
                 },
             )
@@ -198,40 +198,6 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AndroidStartupCard() {
-    val context = LocalContext.current
-    val isZh = LocalAppChinese.current
-    val title = if (isZh) "开机自启" else "Start after reboot"
-    var enabled by remember { mutableStateOf(BootReceiver.enabled(context)) }
-    var failed by remember { mutableStateOf(false) }
-    AnkiCard(Modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                AnkiText(title, modifier = Modifier.weight(1f), style = AnkiTheme.typography.label)
-                AnkiSwitch(
-                    checked = enabled,
-                    accessibilityLabel = title,
-                    onCheckedChange = { value ->
-                        failed = runCatching { BootReceiver.setEnabled(context, value) }.isFailure
-                        enabled = BootReceiver.enabled(context)
-                        if (enabled != value) failed = true
-                    },
-                )
-            }
-            AnkiText(
-                if (isZh) {
-                    "重启联网后尝试恢复在线，不自动共享屏幕。后台运行受系统限制。"
-                } else {
-                    "Try to reconnect after reboot without sharing the screen. Background limits apply."
-                },
-                color = AnkiTheme.colors.textSecondary,
-            )
-            if (failed) AnkiText(if (isZh) "更改失败，请重试。" else "Could not save. Try again.", color = AnkiTheme.colors.danger)
-        }
-    }
-}
-
-@Composable
 private fun AndroidDownloadFolderCard(graph: AnkiAppGraph) {
     val context = LocalContext.current
     val isZh = LocalAppChinese.current
@@ -248,16 +214,23 @@ private fun AndroidDownloadFolderCard(graph: AnkiAppGraph) {
         }
     AnkiCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AnkiText(if (isZh) "文件接收目录" else "File download folder", style = AnkiTheme.typography.label)
+            Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AnkiIcon(AnkiIconType.FolderOpen, tint = AnkiTheme.colors.primary, size = 18.dp)
+                AnkiText(if (isZh) "文件接收目录" else "File download folder", style = AnkiTheme.typography.label)
+            }
             AnkiText(
                 customUri ?: "Download/AnkiDesk",
                 color = AnkiTheme.colors.textSecondary,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnkiButton(
-                    if (isZh) "自定义接收目录" else "Choose folder",
+                    if (isZh) "选择目录" else "Choose folder",
                     { picker.launch(null) },
                     variant = AnkiButtonVariant.Secondary,
+                    icon = AnkiIconType.FolderOpen,
                 )
                 if (customUri != null) {
                     AnkiButton(
@@ -267,6 +240,7 @@ private fun AndroidDownloadFolderCard(graph: AnkiAppGraph) {
                             customUri = null
                         },
                         variant = AnkiButtonVariant.Secondary,
+                        icon = AnkiIconType.Refresh,
                     )
                 }
             }

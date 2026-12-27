@@ -17,18 +17,18 @@ data class AnkiTypography(val title: TextStyle, val body: TextStyle, val label: 
 fun ankiDimens(formFactor: AnkiFormFactor): AnkiDimens {
     val space = 8.dp
     return AnkiDimens(
-        radius = 14.dp,
+        radius = if (formFactor == AnkiFormFactor.Desktop) 12.dp else 14.dp,
         space = space,
         spaceMedium = space * 2,
         spaceLarge = space * 3,
         controlHeight = if (formFactor == AnkiFormFactor.Desktop) 40.dp else 48.dp,
-        cardElevation = 10.dp,
+        cardElevation = 0.dp,
     )
 }
 
 fun ankiTypography(formFactor: AnkiFormFactor): AnkiTypography {
-    val body = if (formFactor == AnkiFormFactor.Desktop) 14.sp else 16.sp
-    val title = if (formFactor == AnkiFormFactor.Desktop) 22.sp else 24.sp
+    val body = if (formFactor == AnkiFormFactor.Desktop) 14.sp else 15.sp
+    val title = if (formFactor == AnkiFormFactor.Desktop) 22.sp else 23.sp
     return AnkiTypography(
         title = TextStyle(fontSize = title, fontWeight = FontWeight.SemiBold),
         body = TextStyle(fontSize = body, fontWeight = FontWeight.Normal),

@@ -30,11 +30,20 @@ import io.github.ankidesk.domain.session.VideoQualityPreset
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIcon
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiSwitch
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTheme
 
 internal enum class DevicesNavLayout { BottomBar, Rail, Sidebar }
+
+private fun navIcon(page: DevicesPage): AnkiIconType =
+    when (page) {
+        DevicesPage.Remote -> AnkiIconType.Plug
+        DevicesPage.Devices -> AnkiIconType.Grid
+        DevicesPage.Settings -> AnkiIconType.Settings
+    }
 
 @Composable
 internal fun DevicesNavigation(
@@ -53,20 +62,46 @@ internal fun DevicesNavigation(
         )
     when (layout) {
         DevicesNavLayout.Sidebar -> {
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AnkiTheme.colors.rail)
+                    .border(1.dp, AnkiTheme.colors.border, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     BrandMark()
                     AnkiText("AnkiDesk", style = AnkiTheme.typography.title)
-                    AnkiText(strings.text("让设备彼此靠近", "Your devices, connected"), color = AnkiTheme.colors.textSecondary)
                 }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     entries.forEach { (target, label) ->
-                        AnkiButton(
-                            label,
-                            { onPage(target) },
-                            Modifier.fillMaxWidth(),
-                            variant = if (target == page) AnkiButtonVariant.Primary else AnkiButtonVariant.Secondary,
-                        )
+                        val active = target == page
+                        val shape = RoundedCornerShape(10.dp)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(if (active) AnkiTheme.colors.accentTint else AnkiTheme.colors.rail)
+                                .then(if (active) Modifier.border(1.dp, AnkiTheme.colors.accentBorder, shape) else Modifier)
+                                .semantics { this.selected = active }
+                                .clickable(role = Role.Button) { onPage(target) }
+                                .defaultMinSize(minHeight = 44.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AnkiIcon(
+                                navIcon(target),
+                                tint = if (active) AnkiTheme.colors.primary else AnkiTheme.colors.textSecondary,
+                                size = 18.dp,
+                            )
+                            AnkiText(
+                                label,
+                                style = AnkiTheme.typography.label,
+                                color = if (active) AnkiTheme.colors.primary else AnkiTheme.colors.textPrimary,
+                            )
+                        }
                     }
                 }
                 AnkiText(state.user.email, color = AnkiTheme.colors.textSecondary)
@@ -76,16 +111,16 @@ internal fun DevicesNavigation(
         DevicesNavLayout.Rail -> {
             Column(
                 modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(AnkiTheme.colors.surface)
-                    .border(1.dp, AnkiTheme.colors.border, RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AnkiTheme.colors.rail)
+                    .border(1.dp, AnkiTheme.colors.border, RoundedCornerShape(14.dp))
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 BrandMark()
                 entries.forEach { (target, label) ->
-                    NavChip(label, target == page, { onPage(target) }, Modifier.fillMaxWidth())
+                    NavChip(navIcon(target), label, target == page, { onPage(target) }, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -94,14 +129,14 @@ internal fun DevicesNavigation(
             Row(
                 modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(AnkiTheme.colors.surface)
-                    .border(1.dp, AnkiTheme.colors.border, RoundedCornerShape(18.dp))
-                    .padding(6.dp),
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AnkiTheme.colors.rail)
+                    .border(1.dp, AnkiTheme.colors.border, RoundedCornerShape(14.dp))
+                    .padding(5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 entries.forEach { (target, label) ->
-                    NavChip(label, target == page, { onPage(target) }, Modifier.weight(1f))
+                    NavChip(navIcon(target), label, target == page, { onPage(target) }, Modifier.weight(1f))
                 }
             }
         }
@@ -109,21 +144,26 @@ internal fun DevicesNavigation(
 }
 
 @Composable
-private fun NavChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
+private fun NavChip(icon: AnkiIconType, label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(10.dp)
+    val tint = if (selected) AnkiTheme.colors.primary else AnkiTheme.colors.textSecondary
+    Column(
         modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) AnkiTheme.colors.primary else AnkiTheme.colors.background)
+            .clip(shape)
+            .background(if (selected) AnkiTheme.colors.accentTint else AnkiTheme.colors.rail)
+            .then(if (selected) Modifier.border(1.dp, AnkiTheme.colors.accentBorder, shape) else Modifier)
             .semantics { this.selected = selected }
             .clickable(role = Role.Button, onClick = onClick)
             .defaultMinSize(minHeight = 46.dp)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
     ) {
+        AnkiIcon(icon, tint = tint, size = 18.dp)
         AnkiText(
             label,
             style = AnkiTheme.typography.label,
-            color = if (selected) AnkiTheme.colors.onPrimary else AnkiTheme.colors.textPrimary,
+            color = if (selected) AnkiTheme.colors.primary else AnkiTheme.colors.textSecondary,
         )
     }
 }
@@ -132,12 +172,12 @@ private fun NavChip(label: String, selected: Boolean, onClick: () -> Unit, modif
 private fun BrandMark() {
     Box(
         Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(AnkiTheme.colors.primary)
-            .padding(10.dp),
+            .size(34.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(AnkiTheme.colors.primary),
+        contentAlignment = Alignment.Center,
     ) {
-        AnkiText("A", color = AnkiTheme.colors.onPrimary, style = AnkiTheme.typography.title)
+        AnkiText("AD", color = AnkiTheme.colors.onPrimary, style = AnkiTheme.typography.label)
     }
 }
 
@@ -248,12 +288,14 @@ internal fun DevicesPreferences(
         AnkiCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 PreferenceRow(
+                    AnkiIconType.Globe,
                     strings.text("语言", "Language"),
                     if (isZh) "简体中文" else "English",
                     strings.text("切换为 English", "Switch to 中文"),
                     onToggleLanguage,
                 )
                 PreferenceRow(
+                    if (darkTheme) AnkiIconType.Moon else AnkiIconType.Sun,
                     strings.text("外观", "Appearance"),
                     if (darkTheme) strings.text("深色", "Dark") else strings.text("浅色", "Light"),
                     if (darkTheme) strings.text("使用浅色", "Use light") else strings.text("使用深色", "Use dark"),
@@ -263,13 +305,16 @@ internal fun DevicesPreferences(
         }
         AnkiCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                AnkiText(strings.text("账户", "Account"), style = AnkiTheme.typography.label)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnkiIcon(AnkiIconType.Shield, tint = AnkiTheme.colors.primary, size = 18.dp)
+                    AnkiText(strings.text("账户", "Account"), style = AnkiTheme.typography.label)
+                }
                 AnkiText(state.user.email)
                 AnkiText(
                     strings.text("退出后，本机将停止接受远程连接。", "Signing out stops remote access to this device."),
                     color = AnkiTheme.colors.textSecondary,
                 )
-                AnkiButton(strings.signOut, onSignOut, variant = AnkiButtonVariant.Danger)
+                AnkiButton(strings.signOut, onSignOut, variant = AnkiButtonVariant.Danger, icon = AnkiIconType.Logout)
             }
         }
     }
@@ -304,10 +349,13 @@ private fun TrackpadSensitivityCard(percent: Int, strings: DevicesStrings, onCha
 }
 
 @Composable
-private fun PreferenceRow(title: String, value: String, action: String, onAction: () -> Unit) {
+private fun PreferenceRow(icon: AnkiIconType, title: String, value: String, action: String, onAction: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AnkiText(title, style = AnkiTheme.typography.label)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnkiIcon(icon, tint = AnkiTheme.colors.primary, size = 18.dp)
+            AnkiText(title, style = AnkiTheme.typography.label)
+        }
         AnkiText(value, color = AnkiTheme.colors.textSecondary)
-        AnkiButton(action, onAction, variant = AnkiButtonVariant.Secondary)
+        AnkiButton(action, onAction, variant = AnkiButtonVariant.Secondary, icon = icon)
     }
 }

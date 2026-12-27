@@ -12,6 +12,7 @@ import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.TextAttribute
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -203,13 +203,12 @@ private fun CompactKeyChip(
     val background =
         when {
             selected -> AnkiTheme.colors.primary
-            darkSurface -> Color.White.copy(alpha = 0.14f)
-            else -> AnkiTheme.colors.textPrimary.copy(alpha = 0.08f)
+            else -> AnkiTheme.colors.surfaceInput
         }
+    val borderColor = if (selected) AnkiTheme.colors.primary else AnkiTheme.colors.border
     val textColor =
         when {
             selected -> AnkiTheme.colors.onPrimary
-            darkSurface -> Color.White
             else -> AnkiTheme.colors.textPrimary
         }
     val interactionModifier =
@@ -222,6 +221,7 @@ private fun CompactKeyChip(
         Modifier
             .clip(RoundedCornerShape(cornerRadius))
             .background(background)
+            .border(1.dp, borderColor, RoundedCornerShape(cornerRadius))
             .semantics {
                 this.selected = selected
                 if (accessibilityLabel != null) contentDescription = accessibilityLabel
@@ -240,13 +240,14 @@ private fun CompactKeyChip(
 
 @Composable
 private fun ComposingPreviewPill(text: String, maxWidthDp: Int, darkSurface: Boolean = false) {
-    val bg = if (darkSurface) AnkiTheme.colors.primary.copy(alpha = 0.28f) else AnkiTheme.colors.primary.copy(alpha = 0.14f)
-    val fg = if (darkSurface) Color.White else AnkiTheme.colors.primary
+    val bg = AnkiTheme.colors.accentTint
+    val fg = AnkiTheme.colors.primary
     Box(
         Modifier
             .widthIn(max = maxWidthDp.dp)
             .clip(RoundedCornerShape(7.dp))
             .background(bg)
+            .border(1.dp, AnkiTheme.colors.accentBorder, RoundedCornerShape(7.dp))
             .padding(horizontal = 7.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {

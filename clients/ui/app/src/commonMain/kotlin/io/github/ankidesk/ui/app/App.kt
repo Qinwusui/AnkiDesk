@@ -214,8 +214,8 @@ fun SessionHostApp(
     clipboardForeground: Boolean = true,
 ) {
     val systemDark = isSystemInDarkTheme()
-    val darkTheme = remember(graph) { graph.clientPreferences.theme?.let { it == "dark" } } ?: systemDark
-    val isZh = remember(graph) { graph.clientPreferences.language?.let { it == "zh" } ?: isSystemChinese() }
+    val darkTheme = remember(graph, foregroundTick) { graph.clientPreferences.theme?.let { it == "dark" } } ?: systemDark
+    val isZh = remember(graph, foregroundTick) { graph.clientPreferences.language?.let { it == "zh" } ?: isSystemChinese() }
     var autoClipboard by remember(graph) { mutableStateOf(graph.clientPreferences.autoClipboard) }
     val session by graph.observeSession().collectAsState(initial = SessionState.Loading)
     val remoteSession by graph.observeRemoteSession().collectAsState()

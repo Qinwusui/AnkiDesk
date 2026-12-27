@@ -1,7 +1,146 @@
 import AnkiDeskApp
 import SwiftUI
 
-private let teal = Color(red: 0.035, green: 0.49, blue: 0.45)
+private struct AnkiPalette {
+    let background: Color
+    let rail: Color
+    let surface: Color
+    let surfaceInput: Color
+    let border: Color
+    let borderStrong: Color
+    let textPrimary: Color
+    let textSecondary: Color
+    let primary: Color
+    let onPrimary: Color
+    let accentTint: Color
+    let accentBorder: Color
+    let success: Color
+    let danger: Color
+    let dangerSurface: Color
+    let dangerFill: Color
+    let isDark: Bool
+
+    static func resolve(_ scheme: ColorScheme) -> AnkiPalette {
+        scheme == .dark ? dark : light
+    }
+
+    static let dark = AnkiPalette(
+        background: Color(hex: 0x0D0F12),
+        rail: Color(hex: 0x111317),
+        surface: Color(hex: 0x16191E),
+        surfaceInput: Color(hex: 0x101317),
+        border: Color(hex: 0x242931),
+        borderStrong: Color(hex: 0x323944),
+        textPrimary: Color(hex: 0xEDF1F2),
+        textSecondary: Color(hex: 0x939FA6),
+        primary: Color(hex: 0x14B8A6),
+        onPrimary: Color(hex: 0x041A18),
+        accentTint: Color(hex: 0x102827),
+        accentBorder: Color(hex: 0x1D5A54),
+        success: Color(hex: 0x22C55E),
+        danger: Color(hex: 0xF87171),
+        dangerSurface: Color(hex: 0x2B1314),
+        dangerFill: Color(hex: 0xDC2626),
+        isDark: true
+    )
+
+    static let light = AnkiPalette(
+        background: Color(hex: 0xF3F5F7),
+        rail: Color(hex: 0xF8F9FA),
+        surface: Color(hex: 0xFFFFFF),
+        surfaceInput: Color(hex: 0xF1F4F6),
+        border: Color(hex: 0xE2E7EB),
+        borderStrong: Color(hex: 0xCDD5DC),
+        textPrimary: Color(hex: 0x111619),
+        textSecondary: Color(hex: 0x55626B),
+        primary: Color(hex: 0x0C746C),
+        onPrimary: Color(hex: 0xFFFFFF),
+        accentTint: Color(hex: 0xE7F5F3),
+        accentBorder: Color(hex: 0xA8DCD6),
+        success: Color(hex: 0x15803D),
+        danger: Color(hex: 0xC81E1E),
+        dangerSurface: Color(hex: 0xFDECEC),
+        dangerFill: Color(hex: 0xC81E1E),
+        isDark: false
+    )
+}
+
+private extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255.0,
+            green: Double((hex >> 8) & 0xFF) / 255.0,
+            blue: Double(hex & 0xFF) / 255.0
+        )
+    }
+}
+
+private struct ParticleMote {
+    let xFrac: Double
+    let yFrac: Double
+    let radius: Double
+    let speed: Double
+    let swayAmp: Double
+    let phase: Double
+    let alpha: Double
+    let accent: Bool
+}
+
+private let particleMotes: [ParticleMote] = (0..<26).map { idx in
+    let seed = Double((idx * 37 + 13) % 100)
+    let depth = Double((idx * 73) % 100) / 100.0
+    return ParticleMote(
+        xFrac: Double((idx * 41 + 7) % 100) / 100.0,
+        yFrac: Double((idx * 29 + 19) % 100) / 100.0,
+        radius: 2.4 + depth * 3.8,
+        speed: 0.018 + depth * 0.028,
+        swayAmp: 0.008 + (seed / 100.0) * 0.014,
+        phase: (Double(idx) * 0.9).truncatingRemainder(dividingBy: 2.0 * .pi),
+        alpha: 0.14 + depth * 0.24,
+        accent: idx % 4 == 0
+    )
+}
+
+private struct ParticleBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var startTime = Date()
+
+    var body: some View {
+        let palette = AnkiPalette.resolve(scheme)
+        ZStack {
+            palette.background.ignoresSafeArea()
+            TimelineView(.animation(paused: reduceMotion)) { timeline in
+                let elapsed = reduceMotion ? 0.0 : timeline.date.timeIntervalSince(startTime)
+                Canvas { context, size in
+                    let base = palette.isDark ? Color(hex: 0xD6F4F0) : Color(hex: 0x52767A)
+                    let accent = palette.isDark ? Color(hex: 0x2DD4BF) : Color(hex: 0x0C746C)
+                    for mote in particleMotes {
+                        let y = (mote.yFrac + elapsed * mote.speed).truncatingRemainder(dividingBy: 1.0) * size.height
+                        let sway = sin(elapsed * 0.9 + mote.phase) * mote.swayAmp * size.width
+                        let rawX = mote.xFrac * size.width + sway + size.width
+                        let x = rawX.truncatingRemainder(dividingBy: max(1.0, size.width))
+                        let tint = mote.accent ? accent : base
+                        let r = mote.radius
+                        let center = CGPoint(x: x, y: y)
+                        let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
+                        context.fill(
+                            Path(ellipseIn: rect),
+                            with: .radialGradient(
+                                Gradient(colors: [tint.opacity(mote.alpha), tint.opacity(mote.alpha * 0.3), .clear]),
+                                center: center,
+                                startRadius: 0,
+                                endRadius: r
+                            )
+                        )
+                    }
+                }
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
+    }
+}
 
 final class Desk: ObservableObject, IosObserver {
     @Published var account = IosAccount(mode: "Loading", email: "", busy: false, message: nil)
@@ -35,52 +174,80 @@ final class Desk: ObservableObject, IosObserver {
         if pending && phase == "Idle" && !settings && filePeer == nil { filePeer = "" }
     }
     func changeLanguage() { zh.toggle(); client.language = zh ? "zh" : "en" }
+    func toggleTheme(currentScheme: ColorScheme) {
+        let nextDark = theme == "system" ? (currentScheme != .dark) : (theme != "dark")
+        theme = nextDark ? "dark" : "light"
+        client.theme = theme
+    }
 }
 
 private extension View {
-    @ViewBuilder func glassCapsule() -> some View {
-        if #available(iOS 26, *) { self.glassEffect(.regular.interactive(), in: Capsule()) }
-        else { background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.1), radius: 5, y: 2) }
+    func matteCard(palette: AnkiPalette, radius: CGFloat = 14, strong: Bool = false) -> some View {
+        background(palette.surface, in: RoundedRectangle(cornerRadius: radius))
+            .overlay(RoundedRectangle(cornerRadius: radius).stroke(strong ? palette.borderStrong : palette.border, lineWidth: 1))
     }
-    @ViewBuilder func primaryAction() -> some View {
-        if #available(iOS 26, *) { self.buttonStyle(.glassProminent) }
-        else { self.buttonStyle(.borderedProminent).buttonBorderShape(.capsule) }
+    func mattePill(palette: AnkiPalette) -> some View {
+        background(palette.surface, in: Capsule())
+            .overlay(Capsule().stroke(palette.borderStrong, lineWidth: 1))
+            .shadow(color: .black.opacity(palette.isDark ? 0.35 : 0.14), radius: 6, y: 2)
+    }
+    func primaryMatte(palette: AnkiPalette) -> some View {
+        background(palette.primary, in: RoundedRectangle(cornerRadius: 12))
+            .foregroundStyle(palette.onPrimary)
     }
 }
 
 struct ContentView: View {
     @StateObject private var desk = Desk()
     @Environment(\.scenePhase) private var scene
+    @Environment(\.colorScheme) private var systemScheme
     @State private var away: ContinuousClock.Instant?
     @State private var confirmResume = false
     @State private var locked = false
 
+    private var effectiveScheme: ColorScheme {
+        switch desk.theme {
+        case "dark": return .dark
+        case "light": return .light
+        default: return systemScheme
+        }
+    }
+
     var body: some View {
+        let palette = AnkiPalette.resolve(effectiveScheme)
         ZStack {
             if desk.phase != "Idle" {
                 RemoteDesk(desk: desk).statusBarHidden().allowsHitTesting(scene == .active && !confirmResume)
             } else if desk.account.mode == "SignedIn" {
                 Devices(desk: desk)
             } else if desk.account.mode == "Loading" {
-                ProgressView()
+                ZStack {
+                    ParticleBackdrop()
+                    ProgressView().tint(palette.primary)
+                }
             } else {
                 Account(desk: desk)
             }
             if scene != .active || confirmResume {
-                Color(uiColor: .systemBackground).ignoresSafeArea()
+                palette.background.ignoresSafeArea()
                 VStack(spacing: 20) {
-                    Image(systemName: "lock.shield.fill").font(.largeTitle).foregroundStyle(teal)
+                    Image(systemName: "lock.shield.fill").font(.largeTitle).foregroundStyle(palette.primary)
                     if confirmResume && scene == .active {
-                        Button(desk.t("继续远程会话", "Resume session")) {
+                        Button {
                             confirmResume = false; desk.client.active(value: true)
-                        }.primaryAction()
-                        Button(desk.t("断开", "Disconnect"), role: .destructive) { desk.client.disconnect() }
+                        } label: {
+                            Label(desk.t("继续会话", "Resume"), systemImage: "play.fill")
+                                .font(.headline).padding(.horizontal, 20).padding(.vertical, 12)
+                        }.primaryMatte(palette: palette)
+                        Button(role: .destructive) { desk.client.disconnect() } label: {
+                            Label(desk.t("断开", "Disconnect"), systemImage: "xmark")
+                        }
                     }
                 }
             }
         }
         .preferredColorScheme(desk.theme == "system" ? nil : desk.theme == "dark" ? .dark : .light)
-        .tint(teal)
+        .tint(palette.primary)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             locked = true; desk.client.active(value: false)
         }
@@ -106,71 +273,122 @@ struct ContentView: View {
 
 private struct Account: View {
     @ObservedObject var desk: Desk
+    @Environment(\.colorScheme) private var scheme
     @State private var email = ""
     @State private var password = ""
     @State private var code = ""
     private var verify: Bool { desk.account.mode == "VerifyEmail" }
     private var signup: Bool { desk.account.mode == "SignUp" }
     private var action: String {
-        if verify { return desk.t("验证并登录", "Verify & sign in") }
-        return signup ? desk.t("发送验证码", "Send verification code") : desk.t("登录", "Sign in")
+        if verify { return desk.t("验证并登录", "Verify") }
+        return signup ? desk.t("发送验证码", "Send code") : desk.t("登录", "Sign in")
+    }
+    private var actionIcon: String {
+        if verify { return "checkmark.shield" }
+        return signup ? "envelope.badge" : "arrow.right"
     }
     private func submit() {
         guard !desk.account.busy else { return }
         desk.client.submit(email: email, password: password, code: code)
     }
     var body: some View {
+        let palette = AnkiPalette.resolve(scheme)
         NavigationStack {
             GeometryReader { geo in
-                ScrollView {
-                    VStack(spacing: 24) {
-                        VStack(spacing: 12) {
-                            Image(systemName: "desktopcomputer.and.arrow.down").font(.system(size: 39, weight: .medium))
-                                .foregroundStyle(.white).frame(width: 82, height: 82)
-                                .background(teal.gradient, in: RoundedRectangle(cornerRadius: 23))
-                            Text("AnkiDesk").font(.system(.largeTitle, design: .rounded, weight: .bold))
-                            Text(verify ? desk.t("请输入邮箱收到的六位验证码", "Enter the six-digit code from your email") : desk.t("连接你的电脑和 Android 设备", "Connect to your computers and Android devices"))
-                                .foregroundStyle(.secondary).font(.subheadline).multilineTextAlignment(.center)
-                        }
-                        if !verify {
-                            Picker(desk.t("账户", "Account"), selection: Binding(get: { desk.account.mode }, set: { desk.client.mode(name: $0) })) {
-                                Text(desk.t("登录", "Sign in")).tag("SignIn")
-                                Text(desk.t("注册", "Sign up")).tag("SignUp")
-                            }.pickerStyle(.segmented)
-                        }
-                        VStack(spacing: 0) {
-                            HStack {
-                                Image(systemName: "envelope").foregroundStyle(.secondary).frame(width: 26)
-                                TextField(desk.t("邮箱地址", "Email address"), text: $email)
-                                    .textContentType(.username).keyboardType(.emailAddress).textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled().disabled(verify).accessibilityIdentifier("email")
-                            }.frame(minHeight: 56)
-                            Divider().padding(.leading, 34)
-                            HStack {
-                                Image(systemName: verify ? "number" : "lock").foregroundStyle(.secondary).frame(width: 26)
-                                if verify {
-                                    TextField(desk.t("6 位验证码", "6-digit code"), text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                                } else {
-                                    SecureField(signup ? desk.t("密码（至少 8 位）", "Password (8+ characters)") : desk.t("密码", "Password"), text: $password)
-                                        .textContentType(signup ? .newPassword : .password).onSubmit(submit)
+                ZStack {
+                    ParticleBackdrop()
+                    ScrollView {
+                        VStack(spacing: 20) {
+                            VStack(spacing: 10) {
+                                Text("AD")
+                                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                                    .foregroundStyle(palette.onPrimary)
+                                    .frame(width: 56, height: 56)
+                                    .background(palette.primary, in: RoundedRectangle(cornerRadius: 14))
+                                Text("AnkiDesk")
+                                    .font(.system(.title2, design: .rounded, weight: .bold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Text(verify ? desk.t("输入邮箱收到的 6 位验证码", "Enter the 6-digit code from your email") : desk.t("端到端加密 · 跨平台远程控制", "E2E encrypted remote desktop"))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .font(.subheadline)
+                                    .multilineTextAlignment(.center)
+                            }
+                            VStack(spacing: 16) {
+                                if !verify {
+                                    Picker(desk.t("账户", "Account"), selection: Binding(get: { desk.account.mode }, set: { desk.client.mode(name: $0) })) {
+                                        Text(desk.t("登录", "Sign in")).tag("SignIn")
+                                        Text(desk.t("注册", "Sign up")).tag("SignUp")
+                                    }.pickerStyle(.segmented)
                                 }
-                            }.frame(minHeight: 56)
-                        }.padding(.horizontal, 16).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-                        if let message = desk.account.message { Text(message).font(.callout).foregroundStyle(.secondary) }
-                        Button(action: submit) {
-                            HStack { if desk.account.busy { ProgressView() }; Text(action).bold() }.frame(maxWidth: .infinity, minHeight: 32)
-                        }.controlSize(.large).primaryAction().accessibilityIdentifier("submit")
-                        if verify {
-                            Button(desk.t("返回登录", "Back to sign in")) { code = ""; desk.client.mode(name: "SignIn") }
+                                VStack(spacing: 0) {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "envelope").foregroundStyle(palette.textSecondary).frame(width: 22)
+                                        TextField(desk.t("邮箱地址", "Email address"), text: $email)
+                                            .textContentType(.username).keyboardType(.emailAddress).textInputAutocapitalization(.never)
+                                            .autocorrectionDisabled().disabled(verify).accessibilityIdentifier("email")
+                                    }.frame(minHeight: 48).padding(.horizontal, 12)
+                                    Divider().background(palette.border)
+                                    HStack(spacing: 10) {
+                                        Image(systemName: verify ? "number" : "lock").foregroundStyle(palette.textSecondary).frame(width: 22)
+                                        if verify {
+                                            TextField(desk.t("6 位验证码", "6-digit code"), text: $code)
+                                                .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                                        } else {
+                                            SecureField(signup ? desk.t("密码（至少 8 位）", "Password (8+ chars)") : desk.t("密码", "Password"), text: $password)
+                                                .textContentType(signup ? .newPassword : .password).onSubmit(submit)
+                                        }
+                                    }.frame(minHeight: 48).padding(.horizontal, 12)
+                                }
+                                .background(palette.surfaceInput, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+                                if let message = desk.account.message {
+                                    Text(message).font(.callout).foregroundStyle(palette.textSecondary).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                Button(action: submit) {
+                                    HStack(spacing: 8) {
+                                        if desk.account.busy { ProgressView().tint(palette.onPrimary) }
+                                        else { Image(systemName: actionIcon) }
+                                        Text(action).fontWeight(.semibold)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                }
+                                .primaryMatte(palette: palette)
+                                .accessibilityIdentifier("submit")
+                                if verify {
+                                    Button { code = ""; desk.client.mode(name: "SignIn") } label: {
+                                        Label(desk.t("返回登录", "Back"), systemImage: "chevron.left")
+                                    }.foregroundStyle(palette.textSecondary)
+                                }
+                            }
+                            .padding(20)
+                            .matteCard(palette: palette, radius: 16, strong: true)
                         }
-                    }.disabled(desk.account.busy).padding(24).frame(maxWidth: 490)
+                        .disabled(desk.account.busy)
+                        .padding(20)
+                        .frame(maxWidth: 440)
                         .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 44))
-                }.scrollDismissesKeyboard(.interactively)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                }
             }
-            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(action: desk.changeLanguage) { Label(desk.t("English", "中文"), systemImage: "globe") }
+                    HStack(spacing: 8) {
+                        Button(action: desk.changeLanguage) {
+                            Image(systemName: "globe")
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.border, lineWidth: 1))
+                        }.accessibilityLabel(desk.t("English", "中文"))
+                        Button { desk.toggleTheme(currentScheme: scheme) } label: {
+                            Image(systemName: palette.isDark ? "sun.max" : "moon")
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.border, lineWidth: 1))
+                        }.accessibilityLabel(desk.t("切换主题", "Toggle theme"))
+                    }
                 }
             }
             .onChange(of: desk.account.mode) { _, _ in password = ""; code = "" }
@@ -181,6 +399,7 @@ private struct Account: View {
 
 private struct Devices: View {
     @ObservedObject var desk: Desk
+    @Environment(\.colorScheme) private var scheme
     @State private var selected: String?
     @State private var code = ""
     @State private var relay = false
@@ -197,78 +416,162 @@ private struct Devices: View {
         }
     }
     var body: some View {
+        let palette = AnkiPalette.resolve(scheme)
         NavigationSplitView {
-            List(selection: $selected) {
-                Section(desk.t("远程连接", "Quick connect")) {
-                    HStack {
-                        TextField(desk.t("9 位连接码", "9-digit connection code"), text: $code)
-                            .keyboardType(.numberPad).font(.title3.monospacedDigit())
-                            .onChange(of: code) { _, next in code = String(next.filter { $0.isASCII && $0.isNumber }.prefix(9)) }
-                        Button { desk.client.connectCode(code: code) } label: {
-                            Image(systemName: "arrow.right").frame(width: 32, height: 32)
-                        }.primaryAction().disabled(code.count != 9 || code.first == "0").accessibilityLabel(desk.t("连接", "Connect"))
-                    }
-                }
-                Section(desk.t("我的设备", "My devices")) {
-                    if desk.devices.issue != nil {
-                        Button(desk.t("操作失败，点此刷新", "Could not update. Tap to refresh.")) { desk.client.refresh() }
-                    }
-                    if rows.isEmpty {
-                        if desk.devices.loading { ProgressView() }
-                        else { Text(desk.t("在另一台设备上登录同一账号。", "Sign in to this account on another device.")).foregroundStyle(.secondary) }
-                    }
-                    ForEach(rows, id: \.id) { device in
-                        NavigationLink(value: device.id) {
-                            HStack(spacing: 12) {
-                                Image(systemName: icon(device)).foregroundStyle(teal).frame(width: 32)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(device.name).font(.headline).lineLimit(2)
-                                    HStack {
-                                        Circle().fill(device.online ? Color.green : .secondary).frame(width: 7, height: 7)
-                                        Text(device.online ? desk.t("在线", "Online") : desk.t("离线", "Offline"))
-                                    }.font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if device.online && device.platform != "ios" {
-                                    Button(desk.t("连接", "Connect")) { desk.client.connect(id: device.id, relay: relay) }.buttonStyle(.borderless)
-                                }
-                            }.padding(.vertical, 5)
+            ZStack {
+                ParticleBackdrop()
+                List(selection: $selected) {
+                    Section {
+                        HStack(spacing: 10) {
+                            Image(systemName: "number").foregroundStyle(palette.textSecondary)
+                            TextField(desk.t("9 位连接码", "9-digit code"), text: $code)
+                                .keyboardType(.numberPad)
+                                .font(.body.monospacedDigit())
+                                .onChange(of: code) { _, next in code = String(next.filter { $0.isASCII && $0.isNumber }.prefix(9)) }
+                            Button { desk.client.connectCode(code: code) } label: {
+                                Image(systemName: "arrow.up.right")
+                                    .font(.headline)
+                                    .frame(width: 38, height: 38)
+                            }
+                            .primaryMatte(palette: palette)
+                            .opacity((code.count == 9 && code.first != "0") ? 1 : 0.45)
+                            .disabled(code.count != 9 || code.first == "0")
+                            .accessibilityLabel(desk.t("连接", "Connect"))
                         }
+                        .listRowBackground(palette.surface)
+                    } header: {
+                        Text(desk.t("远程连接", "Quick connect")).foregroundStyle(palette.textSecondary)
+                    }
+                    Section {
+                        if desk.devices.issue != nil {
+                            Button { desk.client.refresh() } label: {
+                                Label(desk.t("操作失败，点此刷新", "Could not update. Tap to refresh."), systemImage: "arrow.clockwise")
+                            }.foregroundStyle(palette.danger).listRowBackground(palette.surface)
+                        }
+                        if rows.isEmpty {
+                            if desk.devices.loading {
+                                ProgressView().tint(palette.primary).listRowBackground(palette.surface)
+                            } else {
+                                Text(desk.t("在另一台设备上登录同一账号。", "Sign in on another device."))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .listRowBackground(palette.surface)
+                            }
+                        }
+                        ForEach(rows, id: \.id) { device in
+                            NavigationLink(value: device.id) {
+                                HStack(spacing: 12) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        Image(systemName: icon(device))
+                                            .font(.system(size: 16, weight: .medium))
+                                            .foregroundStyle(device.online ? palette.primary : palette.textSecondary)
+                                            .frame(width: 36, height: 36)
+                                            .background(device.online ? palette.accentTint : palette.surfaceInput, in: RoundedRectangle(cornerRadius: 10))
+                                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(device.online ? palette.accentBorder : palette.border, lineWidth: 1))
+                                        Circle()
+                                            .fill(device.online ? palette.success : palette.textSecondary)
+                                            .frame(width: 8, height: 8)
+                                            .overlay(Circle().stroke(palette.surface, lineWidth: 1.5))
+                                    }
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(device.name).font(.headline).foregroundStyle(palette.textPrimary).lineLimit(2)
+                                        Text(device.online ? desk.t("在线", "Online") : desk.t("离线", "Offline"))
+                                            .font(.caption)
+                                            .foregroundStyle(device.online ? palette.success : palette.textSecondary)
+                                    }
+                                    Spacer()
+                                    if device.online && device.platform != "ios" {
+                                        Button {
+                                            desk.client.connect(id: device.id, relay: relay)
+                                        } label: {
+                                            Image(systemName: "arrow.up.right")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(palette.onPrimary)
+                                                .frame(width: 32, height: 32)
+                                                .background(palette.primary, in: RoundedRectangle(cornerRadius: 9))
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .accessibilityLabel(desk.t("连接", "Connect"))
+                                    }
+                                }.padding(.vertical, 4)
+                            }
+                            .listRowBackground(palette.surface)
+                        }
+                    } header: {
+                        Text(desk.t("我的设备", "My devices")).foregroundStyle(palette.textSecondary)
                     }
                 }
+                .scrollContentBackground(.hidden)
+                .refreshable { desk.client.refresh() }
             }
-            .refreshable { desk.client.refresh() }
             .navigationTitle("AnkiDesk")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { desk.settings = true } label: { Label(desk.t("设置", "Settings"), systemImage: "gearshape") }
+                    Button { desk.settings = true } label: {
+                        Image(systemName: "gearshape").foregroundStyle(palette.textPrimary)
+                    }.accessibilityLabel(desk.t("设置", "Settings"))
                 }
-                if desk.canTransfer {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { desk.filePeer = "" } label: { Label(desk.t("文件传输", "Transfers"), systemImage: desk.pending ? "tray.full.fill" : "tray") }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 10) {
+                        Button { desk.client.refresh() } label: {
+                            Image(systemName: "arrow.clockwise").foregroundStyle(palette.textPrimary)
+                        }.accessibilityLabel(desk.t("刷新", "Refresh"))
+                        if desk.canTransfer {
+                            Button { desk.filePeer = "" } label: {
+                                Image(systemName: desk.pending ? "tray.full.fill" : "arrow.left.arrow.right")
+                                    .foregroundStyle(desk.pending ? palette.primary : palette.textPrimary)
+                            }.accessibilityLabel(desk.t("文件传输", "Transfers"))
+                        }
                     }
                 }
             }
         } detail: {
-            if let device = rows.first(where: { $0.id == selected }) {
-                List {
-                    Section {
-                        Label(device.original, systemImage: icon(device))
-                        if device.platform != "ios" {
-                            Toggle(desk.t("强制中继", "Force relay"), isOn: $relay)
-                            Button(desk.t("远程控制", "Remote control")) { desk.client.connect(id: device.id, relay: relay) }.disabled(!device.online)
+            ZStack {
+                ParticleBackdrop()
+                if let device = rows.first(where: { $0.id == selected }) {
+                    List {
+                        Section {
+                            Label(device.original, systemImage: icon(device)).foregroundStyle(palette.textPrimary)
+                                .listRowBackground(palette.surface)
+                            if device.platform != "ios" {
+                                Toggle(desk.t("强制中继", "Force relay"), isOn: $relay)
+                                    .listRowBackground(palette.surface)
+                                Button {
+                                    desk.client.connect(id: device.id, relay: relay)
+                                } label: {
+                                    Label(desk.t("连接", "Connect"), systemImage: "arrow.up.right")
+                                        .foregroundStyle(palette.primary)
+                                }
+                                .disabled(!device.online)
+                                .listRowBackground(palette.surface)
+                            }
+                            if desk.canTransfer {
+                                Button { desk.filePeer = device.id } label: {
+                                    Label(desk.t("发送文件", "Send files"), systemImage: "arrow.up.doc")
+                                        .foregroundStyle(palette.textPrimary)
+                                }
+                                .disabled(!device.online)
+                                .listRowBackground(palette.surface)
+                            }
                         }
-                        if desk.canTransfer {
-                            Button(desk.t("发送文件", "Send files")) { desk.filePeer = device.id }.disabled(!device.online)
+                        Section {
+                            Button { name = device.name == device.original ? "" : device.name; rename = device } label: {
+                                Label(desk.t("编辑备注", "Edit label"), systemImage: "pencil")
+                            }.listRowBackground(palette.surface)
+                            Button { desk.client.forget(id: device.id) } label: {
+                                Label(desk.t("忘记连接密码", "Forget password"), systemImage: "key.slash")
+                            }.listRowBackground(palette.surface)
+                            Button(role: .destructive) { removing = device } label: {
+                                Label(desk.t("移除设备", "Remove device"), systemImage: "trash")
+                            }.listRowBackground(palette.surface)
                         }
                     }
-                    Section {
-                        Button(desk.t("编辑备注", "Edit label")) { name = device.name == device.original ? "" : device.name; rename = device }
-                        Button(desk.t("忘记连接密码", "Forget connection password")) { desk.client.forget(id: device.id) }
-                        Button(desk.t("移除设备", "Remove device"), role: .destructive) { removing = device }
-                    }
-                }.navigationTitle(device.name)
-            } else { ContentUnavailableView(desk.t("选择设备", "Select a device"), systemImage: "display.2") }
+                    .scrollContentBackground(.hidden)
+                    .navigationTitle(device.name)
+                } else {
+                    ContentUnavailableView(desk.t("选择设备", "Select a device"), systemImage: "display.2")
+                        .foregroundStyle(palette.textSecondary)
+                }
+            }
         }
         .alert(desk.t("设备备注", "Device label"), isPresented: Binding(get: { rename != nil }, set: { if !$0 { rename = nil } }), presenting: rename) { device in
             TextField(device.original, text: $name)
@@ -288,45 +591,77 @@ private struct Devices: View {
 private struct Preferences: View {
     @ObservedObject var desk: Desk
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var quality = "smart"
     @State private var sensitivity = 100.0
     var body: some View {
+        let palette = AnkiPalette.resolve(scheme)
         NavigationStack {
-            Form {
-                Section {
-                    Text(desk.account.email)
-                    Button(desk.t("退出登录", "Sign out"), role: .destructive) { desk.client.signOut() }
-                }
-                Section {
-                    Picker(desk.t("画质", "Quality"), selection: $quality) {
-                        Text(desk.t("智能", "Adaptive")).tag("smart")
-                        Text(desk.t("流畅", "Smooth")).tag("smooth")
-                        Text(desk.t("高清", "Detail")).tag("detail")
-                    }.onChange(of: quality) { _, value in desk.client.quality = value }
-                    VStack(alignment: .leading) {
-                        Text(desk.t("触控板灵敏度", "Pointer speed") + " · \(Int(sensitivity))%")
-                        Slider(value: $sensitivity, in: 50...200, step: 25).onChange(of: sensitivity) { _, value in desk.client.sensitivity = Int32(value) }
+            ZStack {
+                palette.background.ignoresSafeArea()
+                Form {
+                    Section {
+                        Label(desk.account.email, systemImage: "person.circle")
+                            .foregroundStyle(palette.textPrimary)
+                            .listRowBackground(palette.surface)
+                        Button(role: .destructive) { desk.client.signOut() } label: {
+                            Label(desk.t("退出登录", "Sign out"), systemImage: "rectangle.portrait.and.arrow.right")
+                        }.listRowBackground(palette.surface)
                     }
-                    Picker(desk.t("外观", "Appearance"), selection: $desk.theme) {
-                        Text(desk.t("跟随系统", "System")).tag("system")
-                        Text(desk.t("浅色", "Light")).tag("light")
-                        Text(desk.t("深色", "Dark")).tag("dark")
-                    }.onChange(of: desk.theme) { _, value in desk.client.theme = value == "system" ? nil : value }
-                    Button(desk.t("English", "简体中文"), action: desk.changeLanguage)
+                    Section {
+                        Picker(selection: $quality) {
+                            Text(desk.t("智能", "Adaptive")).tag("smart")
+                            Text(desk.t("流畅", "Smooth")).tag("smooth")
+                            Text(desk.t("高清", "Detail")).tag("detail")
+                        } label: {
+                            Label(desk.t("画质", "Quality"), systemImage: "sparkles")
+                        }
+                        .onChange(of: quality) { _, value in desk.client.quality = value }
+                        .listRowBackground(palette.surface)
+
+                        VStack(alignment: .leading) {
+                            Label(desk.t("触控板灵敏度", "Pointer speed") + " · \(Int(sensitivity))%", systemImage: "hand.point.up.left")
+                            Slider(value: $sensitivity, in: 50...200, step: 25)
+                                .tint(palette.primary)
+                                .onChange(of: sensitivity) { _, value in desk.client.sensitivity = Int32(value) }
+                        }.listRowBackground(palette.surface)
+
+                        Picker(selection: $desk.theme) {
+                            Text(desk.t("跟随系统", "System")).tag("system")
+                            Text(desk.t("浅色", "Light")).tag("light")
+                            Text(desk.t("深色", "Dark")).tag("dark")
+                        } label: {
+                            Label(desk.t("外观", "Appearance"), systemImage: palette.isDark ? "moon" : "sun.max")
+                        }
+                        .onChange(of: desk.theme) { _, value in desk.client.theme = value == "system" ? nil : value }
+                        .listRowBackground(palette.surface)
+
+                        Button(action: desk.changeLanguage) {
+                            Label(desk.t("English", "简体中文"), systemImage: "globe")
+                        }.listRowBackground(palette.surface)
+                    }
                 }
-            }.navigationTitle(desk.t("设置", "Settings"))
-                .toolbar { Button(desk.t("完成", "Done")) { dismiss() } }
-                .onAppear { quality = desk.client.quality; sensitivity = Double(desk.client.sensitivity) }
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle(desk.t("设置", "Settings"))
+            .toolbar {
+                Button { dismiss() } label: {
+                    Image(systemName: "checkmark").foregroundStyle(palette.primary)
+                }.accessibilityLabel(desk.t("完成", "Done"))
+            }
+            .onAppear { quality = desk.client.quality; sensitivity = Double(desk.client.sensitivity) }
         }
     }
 }
 
 private struct RemoteDesk: View {
     @ObservedObject var desk: Desk
+    @Environment(\.colorScheme) private var scheme
     @State private var right = true
     @State private var fraction = 0.24
     @GestureState private var offset = CGSize.zero
     var body: some View {
+        let palette = AnkiPalette.resolve(scheme)
         ZStack {
             SessionView(client: desk.client).ignoresSafeArea()
             if desk.handle {
@@ -336,15 +671,29 @@ private struct RemoteDesk: View {
                     let x = (right ? width : 0) + 35
                     let y = 60 + height * fraction
                     VStack(spacing: 0) {
-                        Button { desk.client.menu() } label: { Image(systemName: "ellipsis").frame(width: 46, height: 46) }.accessibilityLabel(desk.t("工具栏", "Tools"))
-                        Divider().frame(width: 28)
-                        Button { desk.client.keyboard() } label: { Image(systemName: "keyboard").frame(width: 46, height: 46) }.accessibilityLabel(desk.t("键盘", "Keyboard"))
-                    }.font(.headline).foregroundStyle(.primary).glassCapsule()
-                        .position(x: x + offset.width, y: y + offset.height)
-                        .simultaneousGesture(DragGesture(minimumDistance: 8).updating($offset) { value, state, _ in state = value.translation }.onEnded { value in
-                            right = x + value.translation.width >= geo.size.width / 2
-                            fraction = min(1, max(0, fraction + value.translation.height / height))
-                        })
+                        Button { desk.client.menu() } label: {
+                            Image(systemName: "ellipsis")
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 46, height: 46)
+                        }.accessibilityLabel(desk.t("工具栏", "Tools"))
+                        Rectangle().fill(palette.border).frame(width: 28, height: 1)
+                        Button { desk.client.keyboard() } label: {
+                            Image(systemName: "keyboard")
+                                .foregroundStyle(palette.primary)
+                                .frame(width: 46, height: 46)
+                        }.accessibilityLabel(desk.t("键盘", "Keyboard"))
+                    }
+                    .font(.headline)
+                    .mattePill(palette: palette)
+                    .position(x: x + offset.width, y: y + offset.height)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 8)
+                            .updating($offset) { value, state, _ in state = value.translation }
+                            .onEnded { value in
+                                right = x + value.translation.width >= geo.size.width / 2
+                                fraction = min(1, max(0, fraction + value.translation.height / height))
+                            }
+                    )
                 }
             }
         }

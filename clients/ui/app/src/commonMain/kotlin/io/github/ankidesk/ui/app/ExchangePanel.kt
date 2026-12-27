@@ -1,11 +1,13 @@
 package io.github.ankidesk.ui.app
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -26,6 +28,7 @@ import io.github.ankidesk.session.SessionExchange
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTheme
 
@@ -90,11 +93,17 @@ internal fun ExchangePanel(
         onDismiss?.invoke()
     }
     if (onDismiss == null) {
-        AnkiButton(if (alert) "$title •" else title, { open = true }, modifier.heightIn(min = 48.dp))
+        AnkiButton(
+            if (alert) "$title •" else title,
+            { open = true },
+            modifier.heightIn(min = 48.dp),
+            variant = AnkiButtonVariant.Secondary,
+            icon = AnkiIconType.Clipboard,
+        )
     }
     if (open || visible) {
         Dialog(onDismissRequest = ::close) {
-            AnkiCard(Modifier.widthIn(max = 460.dp)) {
+            AnkiCard(Modifier.widthIn(max = 460.dp).border(1.dp, AnkiTheme.colors.borderStrong, RoundedCornerShape(AnkiTheme.dimens.radius))) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnkiText(title, style = AnkiTheme.typography.title)
                     AnkiText(

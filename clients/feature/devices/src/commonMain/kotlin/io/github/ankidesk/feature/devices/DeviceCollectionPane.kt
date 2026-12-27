@@ -24,33 +24,50 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import io.github.ankidesk.domain.device.Device
+import io.github.ankidesk.domain.device.DevicePlatform
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIcon
+import io.github.ankidesk.ui.designsystem.AnkiIconButton
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTheme
 
 private val STATUS_DOT_SIZE = 8.dp
+private val PLATFORM_AVATAR_SIZE = 34.dp
+private val PLATFORM_AVATAR_RADIUS = 9.dp
+
+internal fun platformIcon(platform: DevicePlatform): AnkiIconType =
+    when (platform) {
+        DevicePlatform.Windows -> AnkiIconType.Windows
+        DevicePlatform.MacOs -> AnkiIconType.MacOs
+        DevicePlatform.Android -> AnkiIconType.Android
+        DevicePlatform.Ios -> AnkiIconType.Ios
+        DevicePlatform.Linux -> AnkiIconType.Display
+    }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DeviceListTools(state: DevicesUiState, strings: DevicesStrings, onIntent: (DevicesIntent) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AnkiButton(
-            if (state.loading) strings.text("刷新中…", "Refreshing…") else strings.refresh,
-            { onIntent(DevicesIntent.Refresh) },
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        AnkiIconButton(
+            icon = AnkiIconType.Refresh,
+            contentDescription = if (state.loading) strings.text("刷新中…", "Refreshing…") else strings.refresh,
+            onClick = { onIntent(DevicesIntent.Refresh) },
             enabled = !state.loading,
-            variant = AnkiButtonVariant.Secondary,
         )
-        AnkiButton(
-            strings.listMode,
-            { onIntent(DevicesIntent.SetViewMode(DevicesViewMode.List)) },
-            variant = if (state.viewMode == DevicesViewMode.List) AnkiButtonVariant.Primary else AnkiButtonVariant.Secondary,
+        AnkiIconButton(
+            icon = AnkiIconType.List,
+            contentDescription = strings.listMode,
+            onClick = { onIntent(DevicesIntent.SetViewMode(DevicesViewMode.List)) },
+            selected = state.viewMode == DevicesViewMode.List,
         )
-        AnkiButton(
-            strings.cardsMode,
-            { onIntent(DevicesIntent.SetViewMode(DevicesViewMode.Cards)) },
-            variant = if (state.viewMode == DevicesViewMode.Cards) AnkiButtonVariant.Primary else AnkiButtonVariant.Secondary,
+        AnkiIconButton(
+            icon = AnkiIconType.Grid,
+            contentDescription = strings.cardsMode,
+            onClick = { onIntent(DevicesIntent.SetViewMode(DevicesViewMode.Cards)) },
+            selected = state.viewMode == DevicesViewMode.Cards,
         )
     }
 }
@@ -134,13 +151,8 @@ private fun DeviceItemCard(
                 .clickable(onClick = onClick),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.space)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.space)) {
-                Box(
-                    Modifier
-                        .size(STATUS_DOT_SIZE)
-                        .clip(CircleShape)
-                        .background(if (device.online) AnkiTheme.colors.success else AnkiTheme.colors.textSecondary),
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PlatformAvatar(device.platform, device.online)
                 DeviceTitle(device, state, strings, onIntent, Modifier.weight(1f))
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -150,10 +162,41 @@ private fun DeviceItemCard(
                         text = strings.text("连接", "Connect"),
                         onClick = onQuickConnect,
                         variant = AnkiButtonVariant.Primary,
+                        icon = AnkiIconType.Connect,
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun PlatformAvatar(platform: DevicePlatform, online: Boolean) {
+    val avatarShape = RoundedCornerShape(PLATFORM_AVATAR_RADIUS)
+    val colors = AnkiTheme.colors
+    Box(Modifier.size(PLATFORM_AVATAR_SIZE)) {
+        Box(
+            Modifier
+                .size(PLATFORM_AVATAR_SIZE)
+                .clip(avatarShape)
+                .background(if (online) colors.accentTint else colors.surfaceInput)
+                .border(1.dp, if (online) colors.accentBorder else colors.border, avatarShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnkiIcon(
+                platformIcon(platform),
+                tint = if (online) colors.primary else colors.textSecondary,
+                size = 18.dp,
+            )
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .size(STATUS_DOT_SIZE)
+                .clip(CircleShape)
+                .background(if (online) colors.success else colors.textSecondary)
+                .border(1.dp, colors.surface, CircleShape),
+        )
     }
 }
 

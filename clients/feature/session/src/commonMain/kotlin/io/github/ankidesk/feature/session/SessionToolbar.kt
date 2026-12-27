@@ -76,6 +76,8 @@ import io.github.ankidesk.domain.session.VideoQualityPreset
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIcon
+import io.github.ankidesk.ui.designsystem.AnkiIconType
 import io.github.ankidesk.ui.designsystem.AnkiSwitch
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTextField
@@ -170,16 +172,32 @@ internal fun SessionControl(
     danger: Boolean = false,
     accessibilityLabel: String? = null,
 ) {
+    val colors = AnkiTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    val bgColor =
+        when {
+            danger -> colors.dangerSurface
+            selected -> colors.primary
+            else -> colors.surfaceInput
+        }
+    val borderColor =
+        when {
+            danger -> colors.danger.copy(alpha = 0.45f)
+            selected -> colors.primary
+            else -> colors.border
+        }
+    val fgColor =
+        when {
+            danger -> colors.danger
+            selected -> colors.onPrimary
+            else -> colors.textPrimary
+        }
     Box(
         modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                when {
-                    danger -> AnkiTheme.colors.danger.copy(alpha = 0.12f)
-                    selected -> AnkiTheme.colors.primary
-                    else -> AnkiTheme.colors.textPrimary.copy(alpha = 0.06f)
-                },
-            ).semantics {
+            .clip(shape)
+            .background(bgColor)
+            .border(1.dp, borderColor, shape)
+            .semantics {
                 this.selected = selected
                 if (accessibilityLabel != null) contentDescription = accessibilityLabel
             }.clickable(
@@ -191,15 +209,7 @@ internal fun SessionControl(
     ) {
         BasicText(
             text,
-            style =
-                AnkiTheme.typography.label.copy(
-                    color =
-                        when {
-                            danger -> AnkiTheme.colors.danger
-                            selected -> AnkiTheme.colors.onPrimary
-                            else -> AnkiTheme.colors.textPrimary
-                        },
-                ),
+            style = AnkiTheme.typography.label.copy(color = fgColor),
             maxLines = 1,
         )
     }
@@ -207,13 +217,13 @@ internal fun SessionControl(
 
 @Composable
 internal fun SessionSurface(modifier: Modifier, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(18.dp)
     Box(
         modifier
-            .shadow(8.dp, shape)
+            .shadow(4.dp, shape)
             .clip(shape)
-            .background(AnkiTheme.colors.surface.copy(alpha = 0.96f))
-            .border(1.dp, AnkiTheme.colors.border.copy(alpha = 0.85f), shape)
+            .background(AnkiTheme.colors.surface)
+            .border(1.dp, AnkiTheme.colors.borderStrong, shape)
             .padding(6.dp),
     ) { content() }
 }
@@ -415,10 +425,10 @@ internal fun SessionFloatingBall(
                     }.width(44.dp)
                     .height(if (showBottomAction) 81.dp else 44.dp)
                     .alpha(targetAlpha)
-                    .shadow(8.dp, pillShape)
+                    .shadow(4.dp, pillShape)
                     .clip(pillShape)
-                    .background(AnkiTheme.colors.surface.copy(alpha = 0.92f))
-                    .border(1.5.dp, AnkiTheme.colors.primary.copy(alpha = 0.7f), pillShape)
+                    .background(AnkiTheme.colors.surface)
+                    .border(1.dp, AnkiTheme.colors.borderStrong, pillShape)
                     .pointerInput(containerW, containerH, effectiveBottomInset, showBottomAction) {
                         detectDragGestures(
                             onDragStart = {
@@ -463,12 +473,12 @@ internal fun SessionFloatingBall(
                     Box(Modifier.size(10.dp).clip(CircleShape).background(AnkiTheme.colors.primary))
                 }
                 if (expandBarAction != null) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(AnkiTheme.colors.border.copy(alpha = 0.7f)))
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(AnkiTheme.colors.border))
                     Box(
                         Modifier
                             .fillMaxWidth()
                             .height(40.dp)
-                            .background(AnkiTheme.colors.primary.copy(alpha = 0.22f))
+                            .background(AnkiTheme.colors.accentTint)
                             .semantics { contentDescription = label("展开快捷栏", "Show shortcut bar") }
                             .clickable(role = Role.Button) {
                                 dimmed = false
@@ -479,7 +489,7 @@ internal fun SessionFloatingBall(
                         BasicText("⌘", style = AnkiTheme.typography.label.copy(color = AnkiTheme.colors.primary), maxLines = 1)
                     }
                 } else if (openKeyboardAction != null) {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(AnkiTheme.colors.border.copy(alpha = 0.7f)))
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(1.dp).background(AnkiTheme.colors.border))
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -491,7 +501,7 @@ internal fun SessionFloatingBall(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        QuickKeyboardIcon(AnkiTheme.colors.primary)
+                        AnkiIcon(AnkiIconType.Keyboard, tint = AnkiTheme.colors.primary, size = 18.dp)
                     }
                 }
             }
@@ -649,35 +659,6 @@ internal fun SessionFloatingBall(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun QuickKeyboardIcon(color: Color) {
-    Canvas(Modifier.size(20.dp)) {
-        val stroke = 1.5.dp.toPx()
-        val rectTop = size.height * 0.22f
-        val rectH = size.height * 0.56f
-        val corner = androidx.compose.ui.geometry.CornerRadius(2.5.dp.toPx())
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(size.width * 0.08f, rectTop),
-            size = androidx.compose.ui.geometry.Size(size.width * 0.84f, rectH),
-            cornerRadius = corner,
-            style = Stroke(width = stroke),
-        )
-        val dotR = 1.1.dp.toPx()
-        for (col in 0 until 4) {
-            val x = size.width * (0.24f + col * 0.17f)
-            drawCircle(color, radius = dotR, center = Offset(x, size.height * 0.40f))
-        }
-        drawLine(
-            color,
-            start = Offset(size.width * 0.28f, size.height * 0.61f),
-            end = Offset(size.width * 0.72f, size.height * 0.61f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
     }
 }
 

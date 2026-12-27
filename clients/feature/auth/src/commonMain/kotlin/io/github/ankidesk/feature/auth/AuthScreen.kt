@@ -1,7 +1,9 @@
 package io.github.ankidesk.feature.auth
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,9 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -24,16 +28,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
+import io.github.ankidesk.ui.designsystem.AnkiIconButton
+import io.github.ankidesk.ui.designsystem.AnkiIconType
+import io.github.ankidesk.ui.designsystem.AnkiParticleBackground
 import io.github.ankidesk.ui.designsystem.AnkiText
 import io.github.ankidesk.ui.designsystem.AnkiTextField
 import io.github.ankidesk.ui.designsystem.AnkiTheme
 
 private val MAX_CARD_WIDTH = 440.dp
+private val BRAND_SIZE = 32.dp
+private val BRAND_RADIUS = 9.dp
 
 @Composable
 fun AuthScreen(
@@ -51,27 +61,46 @@ fun AuthScreen(
         store.dispatch(AuthIntent.SetLocale(isZh))
     }
 
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .background(AnkiTheme.colors.background)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            AnkiText("AnkiDesk", style = AnkiTheme.typography.title, color = AnkiTheme.colors.primary)
-            TopPreferencesBar(isZh, onToggleLanguage, darkTheme, onToggleTheme)
+    AnkiParticleBackground(modifier = modifier) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(BRAND_SIZE).clip(RoundedCornerShape(BRAND_RADIUS)).background(AnkiTheme.colors.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnkiText("AD", style = AnkiTheme.typography.label, color = AnkiTheme.colors.onPrimary)
+                    }
+                    AnkiText("AnkiDesk", style = AnkiTheme.typography.title)
+                }
+                TopPreferencesBar(isZh, onToggleLanguage, darkTheme, onToggleTheme)
+            }
+            Spacer(Modifier.height(4.dp))
+            AnkiCard(modifier = Modifier.widthIn(max = MAX_CARD_WIDTH).fillMaxWidth()) {
+                AuthCardBody(state = state, strings = strings, onIntent = store::dispatch)
+            }
+            AnkiText(
+                if (isZh) "端到端加密 · 跨平台远程控制" else "E2E encrypted remote desktop",
+                color = AnkiTheme.colors.textSecondary,
+            )
         }
-        Spacer(Modifier.height(4.dp))
-        AnkiCard(modifier = Modifier.widthIn(max = MAX_CARD_WIDTH).fillMaxWidth()) {
-            AuthCardBody(state = state, strings = strings, onIntent = store::dispatch)
-        }
-        AnkiText(if (isZh) "你的设备，随时连接。" else "Your devices. Within reach.", color = AnkiTheme.colors.textSecondary)
     }
 }
 
@@ -84,20 +113,20 @@ private fun TopPreferencesBar(
     modifier: Modifier = Modifier,
 ) {
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.space)) {
-        AnkiButton(
-            text = if (isZh) "EN" else "中文",
+        AnkiIconButton(
+            icon = AnkiIconType.Globe,
+            contentDescription = if (isZh) "EN" else "中文",
             onClick = onToggleLanguage,
-            variant = AnkiButtonVariant.Secondary,
         )
-        AnkiButton(
-            text =
+        AnkiIconButton(
+            icon = if (darkTheme) AnkiIconType.Sun else AnkiIconType.Moon,
+            contentDescription =
                 if (darkTheme) {
                     if (isZh) "浅色" else "Light"
                 } else {
                     if (isZh) "深色" else "Dark"
                 },
             onClick = onToggleTheme,
-            variant = AnkiButtonVariant.Secondary,
         )
     }
 }
@@ -166,7 +195,17 @@ private fun BindAuthFields(
 
 @Composable
 private fun AuthModeTabs(state: AuthUiState, strings: AuthStrings, onIntent: (AuthIntent) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.space)) {
+    val tabShape = RoundedCornerShape(AnkiTheme.dimens.radius)
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clip(tabShape)
+                .background(AnkiTheme.colors.surfaceInput)
+                .border(1.dp, AnkiTheme.colors.border, tabShape)
+                .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         AnkiButton(
             text = strings.signInTab,
             onClick = { onIntent(AuthIntent.SetMode(AuthMode.SignIn)) },
@@ -193,11 +232,13 @@ private fun AuthSubmitSection(state: AuthUiState, strings: AuthStrings, onIntent
             state.mode == AuthMode.SignUp -> strings.signUpButton
             else -> strings.verifyButton
         }
+    val submitIcon = if (state.mode == AuthMode.VerifyEmail) AnkiIconType.Shield else AnkiIconType.Connect
     AnkiButton(
         text = actionLabel,
         onClick = { onIntent(AuthIntent.Submit) },
         modifier = Modifier.fillMaxWidth(),
         enabled = !state.busy,
+        icon = if (state.busy) null else submitIcon,
     )
     if (state.mode == AuthMode.VerifyEmail) {
         AnkiButton(

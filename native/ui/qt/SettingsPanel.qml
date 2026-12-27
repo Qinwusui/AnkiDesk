@@ -17,6 +17,7 @@ Rectangle {
     readonly property string loginStatus: win.snapshot.loginItem || "unavailable"
     readonly property bool loginBlocked: win.hosting || !!win.snapshot.loginItemBlocked
     readonly property bool loginPending: !!win.snapshot.loginItemPending
+
     function refreshLoginItem() {
         if (win.settingsTab === 2 && win.snapshot.loginItem && !loginPending)
             bridge.requestLoginItem(win.localId, "refresh")
@@ -26,7 +27,6 @@ Rectangle {
         function onActiveChanged() { if (panel.win.active) panel.refreshLoginItem() }
         function onSettingsTabChanged() { panel.refreshLoginItem() }
     }
-
     function resetFocus() {
         const v = win.snapshot.video || ({})
         draftMode = v.mode !== undefined ? v.mode : 1
@@ -49,180 +49,216 @@ Rectangle {
     }
     readonly property bool hasConfiguredPwd: !!(win.snapshot.access && win.snapshot.access.configured)
     readonly property bool pwdValid: pwdText.length > 0 ? pwdText.length >= 6 : !requirePwd || hasConfiguredPwd
-    color: "#52132E43"
+
+    color: win.cScrim
     Keys.onEscapePressed: win.settingsOpen = false
     MouseArea { anchors.fill: parent; onClicked: win.settingsOpen = false }
 
     Rectangle {
-        anchors.centerIn: parent; width: Math.min(parent.width - 48, 600); height: 472; radius: 22; color: "#F8FDFF"
+        anchors.centerIn: parent
+        width: Math.min(parent.width - 36, 636)
+        height: Math.min(parent.height - 24, 448)
+        radius: 16
+        color: win.cSurface
+        border.width: 1
+        border.color: win.cBorderStrong
         MouseArea { anchors.fill: parent }
-        Label { x: 26; y: 20; text: "设置"; font.pixelSize: 22; font.bold: true }
 
-        // Horizontal tab pills
+        Label { x: 24; y: 16; text: "设置"; font.pixelSize: 18; font.bold: true; color: win.ink }
+
+        // Icon-prefixed horizontal tabs
         Row {
-            x: 26; y: 60; spacing: 8
-            Action { objectName: "tabSecurity"; width: 112; height: 34; label: "安全与访问"; filled: win.settingsTab === 0; onClicked: win.settingsTab = 0 }
-            Action { objectName: "tabVideo"; width: 112; height: 34; label: "画面与性能"; filled: win.settingsTab === 1; onClicked: win.settingsTab = 1 }
-            Action { objectName: "tabFiles"; width: 112; height: 34; label: "文件与系统"; filled: win.settingsTab === 2; onClicked: win.settingsTab = 2 }
+            x: 24; y: 50; spacing: 6
+            Action {
+                objectName: "tabSecurity"; width: 122; height: 32; iconName: "shield"; iconSize: 14
+                label: "安全与访问"; activeTint: win.settingsTab === 0
+                onClicked: win.settingsTab = 0
+            }
+            Action {
+                objectName: "tabVideo"; width: 122; height: 32; iconName: "activity"; iconSize: 14
+                label: "画面与性能"; activeTint: win.settingsTab === 1
+                onClicked: win.settingsTab = 1
+            }
+            Action {
+                objectName: "tabFiles"; width: 122; height: 32; iconName: "folderOpen"; iconSize: 14
+                label: "文件与系统"; activeTint: win.settingsTab === 2
+                onClicked: win.settingsTab = 2
+            }
+            Action {
+                objectName: "tabAppearance"; width: 92; height: 32; iconName: "palette"; iconSize: 14
+                label: "外观"; activeTint: win.settingsTab === 3
+                onClicked: win.settingsTab = 3
+            }
         }
 
         // TAB 0: Security & Access
         Item {
-            x: 26; y: 110; width: parent.width - 52; height: 294
+            x: 24; y: 98; width: parent.width - 48; height: parent.height - 154
             visible: win.settingsTab === 0
             enabled: !saveAccessBtn.busy
             Action {
-                objectName: "requirePasswordToggle"; x: 0; y: 4; width: 228; height: 36; filled: panel.requirePwd
-                label: panel.requirePwd ? "需要密码才能连接 · 已开启" : "需要密码才能连接 · 已关闭"
+                objectName: "requirePasswordToggle"; x: 0; y: 4; width: 224; height: 34; filled: panel.requirePwd
+                iconName: panel.requirePwd ? "lock" : "unlock"; iconSize: 14
+                label: panel.requirePwd ? "需要密码才能连接 · 已开" : "需要密码才能连接 · 已关"
                 onClicked: { panel.clearPwd = false; panel.requirePwd = !panel.requirePwd }
             }
             Action {
-                objectName: "clearHostPassword"; anchors.right: parent.right; y: 4; width: 120; height: 36
+                objectName: "clearHostPassword"; anchors.right: parent.right; y: 4; width: 118; height: 34
                 visible: panel.hasConfiguredPwd && !panel.requirePwd && !panel.pwdText.length
+                danger: true
                 label: panel.clearPwd ? "取消清除" : "清除本机密码"
                 onClicked: panel.clearPwd = !panel.clearPwd
             }
             Label {
-                x: 0; y: 48; width: parent.width; font.pixelSize: 12; color: win.muted
+                x: 0; y: 46; width: parent.width; font.pixelSize: 11; color: win.muted
                 text: "开启后，同账号与连接码接入均需验证此密码（至少 6 位，端到端校验）。"
             }
             Rectangle {
-                x: 0; y: 78; width: parent.width - 84; height: 38; radius: 10; color: "white"
-                border.color: pwdInput.activeFocus ? win.teal : "#D0DFE7"
+                x: 0; y: 74; width: parent.width - 42; height: 36; radius: 8; color: win.cInput
+                border.width: pwdInput.activeFocus ? 2 : 1
+                border.color: pwdInput.activeFocus ? win.teal : win.cBorder
                 Label {
-                    x: 12; height: parent.height; color: win.muted; font.pixelSize: 13
+                    x: 12; height: parent.height; color: win.cMuted2; font.pixelSize: 12
                     visible: pwdInput.text.length === 0
                     text: panel.clearPwd ? "保存后将清除本机密码" : panel.hasConfiguredPwd ? "输入新密码（留空则保留现有密码）" : "设置连接密码（至少 6 位）"
                 }
                 TextInput {
                     id: pwdInput; objectName: "hostPasswordInput"
                     anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
-                    verticalAlignment: TextInput.AlignVCenter; font.pixelSize: 14; color: win.ink; clip: true
+                    verticalAlignment: TextInput.AlignVCenter; font.pixelSize: 13; color: win.ink; clip: true
                     echoMode: panel.showPwd ? TextInput.Normal : TextInput.Password
                     maximumLength: 512; text: panel.pwdText
                     onTextChanged: { panel.pwdText = text; if (text.length) panel.clearPwd = false }
                 }
             }
             Action {
-                anchors.right: parent.right; y: 78; width: 74; height: 38
-                label: panel.showPwd ? "隐藏" : "显示"
+                anchors.right: parent.right; y: 74; width: 34; height: 36; iconOnly: true
+                iconName: panel.showPwd ? "eyeOff" : "eye"; iconSize: 15
+                label: panel.showPwd ? "隐藏密码" : "显示密码"
                 onClicked: panel.showPwd = !panel.showPwd
             }
             Label {
-                x: 0; y: 124; font.pixelSize: 12
+                x: 0; y: 116; font.pixelSize: 11
                 color: panel.pwdValid ? win.muted : win.danger
                 text: !panel.pwdValid ? "请输入至少 6 位密码。" : ""
             }
-            Label { x: 0; y: 158; font.pixelSize: 13; font.weight: Font.DemiBold; text: "已记住的远端密码" }
+            Label { x: 0; y: 146; font.pixelSize: 12; font.weight: Font.DemiBold; color: win.ink; text: "已记住的远端密码" }
             ListView {
                 objectName: "savedPasswordList"
-                x: 0; y: 184; width: parent.width; height: 96; clip: true; spacing: 6
+                x: 0; y: 172; width: parent.width; height: 92; clip: true; spacing: 6
                 model: win.savedPeers
                 Label { anchors.centerIn: parent; visible: win.savedPeers.length === 0; color: win.muted; font.pixelSize: 12; text: "暂无已记住的密码" }
                 delegate: Rectangle {
                     required property string modelData
-                    width: parent.width; height: 38; radius: 8; color: "#EDF5F8"
-                    Label { x: 12; anchors.verticalCenter: parent.verticalCenter; text: win.deviceName(modelData); font.pixelSize: 13 }
+                    width: parent.width; height: 36; radius: 8; color: win.cInput; border.width: 1; border.color: win.cBorder
+                    Label { x: 12; anchors.verticalCenter: parent.verticalCenter; text: win.deviceName(modelData); font.pixelSize: 12; color: win.ink }
                     Action {
-                        anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
-                        width: 64; height: 26; label: "清除"
+                        anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
+                        width: 28; height: 26; iconOnly: true; iconName: "trash"; iconSize: 14; danger: true
+                        label: "清除已记住密码"; tipText: "清除已记住密码"
                         onClicked: bridge.forgetSavedPassword(win.localId, modelData)
                     }
                 }
             }
             Label {
                 objectName: "accessSaveError"
-                x: 0; y: 280; width: parent.width - 210; height: 24; color: win.danger; font.pixelSize: 12
+                x: 0; anchors.bottom: parent.bottom; width: parent.width - 210; height: 22; color: win.danger; font.pixelSize: 11
                 text: saveAccessBtn.errorText
             }
         }
 
         // TAB 1: Video & Performance + Auto Clipboard
         Item {
-            x: 26; y: 110; width: parent.width - 52; height: 294
+            x: 24; y: 98; width: parent.width - 48; height: parent.height - 154
             visible: win.settingsTab === 1
             Row {
                 x: 0; y: 4; spacing: 8
-                Action { objectName: "modeSmart"; width: 124; height: 34; label: win.modeNames[1]; filled: panel.draftMode === 1; onClicked: panel.draftMode = 1 }
-                Action { objectName: "modeDetail"; width: 124; height: 34; label: win.modeNames[2]; filled: panel.draftMode === 2; onClicked: panel.draftMode = 2 }
-                Action { objectName: "modeSmooth"; width: 124; height: 34; label: win.modeNames[3]; filled: panel.draftMode === 3; onClicked: panel.draftMode = 3 }
-                Action { objectName: "modeCustom"; width: 124; height: 34; label: win.modeNames[0]; filled: panel.draftMode === 0; onClicked: panel.draftMode = 0 }
+                Action { objectName: "modeSmart"; width: 120; height: 32; label: win.modeNames[1]; filled: panel.draftMode === 1; onClicked: panel.draftMode = 1 }
+                Action { objectName: "modeDetail"; width: 120; height: 32; label: win.modeNames[2]; filled: panel.draftMode === 2; onClicked: panel.draftMode = 2 }
+                Action { objectName: "modeSmooth"; width: 120; height: 32; label: win.modeNames[3]; filled: panel.draftMode === 3; onClicked: panel.draftMode = 3 }
+                Action { objectName: "modeCustom"; width: 120; height: 32; label: win.modeNames[0]; filled: panel.draftMode === 0; onClicked: panel.draftMode = 0 }
             }
             Row {
-                x: 0; y: 48; spacing: 8; visible: panel.draftMode === 0
+                x: 0; y: 44; spacing: 8; visible: panel.draftMode === 0
                 Repeater { model: [720, 1080, 1440, 2160]
-                    Action { required property int modelData; objectName: "height" + modelData; width: 124; height: 32
-                        label: modelData === 2160 ? "4K" : modelData + "p"; filled: panel.draftHeight === modelData; onClicked: panel.draftHeight = modelData }
+                    Action { required property int modelData; objectName: "height" + modelData; width: 120; height: 30
+                        label: modelData === 2160 ? "4K" : modelData + "p"; activeTint: panel.draftHeight === modelData; onClicked: panel.draftHeight = modelData }
                 }
             }
             Row {
-                x: 0; y: 88; spacing: 8; visible: panel.draftMode === 0
+                x: 0; y: 80; spacing: 8; visible: panel.draftMode === 0
                 Repeater { model: [15, 24, 30, 60]
-                    Action { required property int modelData; objectName: "rate" + modelData; width: 124; height: 32
-                        label: modelData + " FPS"; filled: panel.draftFps === modelData; onClicked: panel.draftFps = modelData }
+                    Action { required property int modelData; objectName: "rate" + modelData; width: 120; height: 30
+                        label: modelData + " FPS"; activeTint: panel.draftFps === modelData; onClicked: panel.draftFps = modelData }
                 }
             }
             Row {
-                x: 0; y: panel.draftMode === 0 ? 132 : 54; spacing: 12
-                LimitField { id: memoryLimit; title: "远控预算 (MiB)"; minValue: 250; maxValue: 65536; width: 254; input.objectName: "memoryLimit" }
-                LimitField { id: viewLimit; title: "并发上限 (0=仅预算)"; minValue: 0; maxValue: 99999; width: 254; input.objectName: "viewLimit" }
+                x: 0; y: panel.draftMode === 0 ? 120 : 50; spacing: 12
+                LimitField { id: memoryLimit; title: "远控预算 (MiB)"; minValue: 250; maxValue: 65536; width: 256; input.objectName: "memoryLimit" }
+                LimitField { id: viewLimit; title: "并发上限 (0=仅预算)"; minValue: 0; maxValue: 99999; width: 256; input.objectName: "viewLimit" }
             }
             Row {
-                x: 0; y: panel.draftMode === 0 ? 182 : 108; spacing: 8; visible: win.codecSettings
+                x: 0; y: panel.draftMode === 0 ? 168 : 102; spacing: 6; visible: win.codecSettings
                 Repeater { model: win.codecNames
-                    Action { required property int index; required property string modelData
-                        objectName: "codec" + index; width: 76; height: 30; label: modelData
-                        filled: panel.draftCodec === index
+                    Action {
+                        required property int index; required property string modelData
+                        objectName: "codec" + index; width: 72; height: 30; label: modelData
+                        activeTint: panel.draftCodec === index
                         enabled: !panel.softwareOnly || ![1, 2].includes(index); opacity: enabled ? 1 : 0.42
-                        onClicked: if (enabled) panel.draftCodec = index }
+                        onClicked: if (enabled) panel.draftCodec = index
+                    }
                 }
                 Action {
-                    objectName: "softwareOnly"; width: 126; height: 30; filled: panel.softwareOnly
+                    objectName: "softwareOnly"; width: 118; height: 30; filled: panel.softwareOnly
                     label: panel.softwareOnly ? "仅软解: 开" : "仅软解: 关"
                     onClicked: { panel.softwareOnly = !panel.softwareOnly; if (panel.softwareOnly && [1, 2].includes(panel.draftCodec)) panel.draftCodec = 0 }
                 }
             }
             Action {
-                objectName: "autoClipboardToggle"; x: 0; y: 230; width: 236; height: 36
+                objectName: "autoClipboardToggle"; x: 0; y: 214; width: 236; height: 34
+                iconName: "clipboard"; iconSize: 14
                 filled: win.snapshot.autoClipboard !== false
                 label: win.snapshot.autoClipboard !== false ? "双向自动同步剪贴板 · 已开启" : "双向自动同步剪贴板 · 已关闭"
                 onClicked: bridge.setAutoClipboard(win.localId, win.snapshot.autoClipboard === false)
             }
             Label {
                 objectName: "videoSaveError"
-                x: 0; y: 274; width: parent.width - 210; height: 24; color: win.danger; font.pixelSize: 12
+                x: 0; anchors.bottom: parent.bottom; width: parent.width - 210; height: 22; color: win.danger; font.pixelSize: 11
                 text: saveVideoBtn.errorText
             }
         }
 
-        // TAB 2: Files & System
+        // TAB 2: Files & System (Desktop includes launch-at-login; mobile does not)
         Item {
-            x: 26; y: 110; width: parent.width - 52; height: 294
+            x: 24; y: 98; width: parent.width - 48; height: parent.height - 154
             visible: win.settingsTab === 2
-            Label { x: 0; y: 4; font.pixelSize: 13; font.weight: Font.DemiBold; text: "默认接收目录" }
+            Label { x: 0; y: 4; font.pixelSize: 12; font.weight: Font.DemiBold; color: win.ink; text: "默认接收目录" }
             Rectangle {
-                x: 0; y: 30; width: parent.width; height: 38; radius: 10; color: "white"; border.color: "#D0DFE7"
+                x: 0; y: 28; width: parent.width - 116; height: 36; radius: 8; color: win.cInput; border.width: 1; border.color: win.cBorder
                 Label {
                     objectName: "downloadDirLabel"
-                    x: 12; width: parent.width - 24; height: parent.height; font.pixelSize: 13; color: win.ink
+                    x: 12; width: parent.width - 24; height: parent.height; font.pixelSize: 12; color: win.ink
                     text: panel.downloadDraft || win.snapshot.defaultDownloadDir || "Downloads/AnkiDesk"
                 }
             }
             Row {
-                x: 0; y: 76; spacing: 8
+                anchors.right: parent.right; y: 28; spacing: 6
                 Action {
-                    objectName: "chooseDownloadDir"; height: 32; width: 98; label: "更改目录"
+                    objectName: "chooseDownloadDir"; height: 36; width: 34; iconOnly: true; iconName: "pencil"; iconSize: 15
+                    label: "更改目录"; tipText: "更改目录"
                     onClicked: {
                         const d = bridge.chooseDownloadDir()
                         if (d) { panel.downloadDraft = d; saveDirBtn.track(bridge.saveDownloadDir(win.localId, d)) }
                     }
                 }
                 Action {
-                    objectName: "openDownloadDir"; height: 32; width: 98; label: "打开目录"
+                    objectName: "openDownloadDir"; height: 36; width: 34; iconOnly: true; iconName: "folderOpen"; iconSize: 15
+                    label: "打开目录"; tipText: "打开目录"
                     onClicked: bridge.openDirectory(panel.downloadDraft || win.snapshot.defaultDownloadDir || "")
                 }
                 Action {
-                    objectName: "resetDownloadDir"; height: 32; width: 98; label: "恢复默认"
+                    objectName: "resetDownloadDir"; height: 36; width: 34; iconOnly: true; iconName: "refresh"; iconSize: 15
+                    label: "恢复默认"; tipText: "恢复默认"
                     onClicked: { panel.downloadDraft = ""; saveDirBtn.track(bridge.saveDownloadDir(win.localId, "")) }
                 }
                 SaveAction {
@@ -230,19 +266,19 @@ Rectangle {
                     owner: win.localId; receipt: win.snapshot.downloadDirSave || null; valid: true
                 }
             }
-            Label { x: 0; y: 124; font.pixelSize: 13; font.weight: Font.DemiBold; text: "传输限速（KiB/s，0 为不限速）" }
+            Label { x: 0; y: 80; font.pixelSize: 12; font.weight: Font.DemiBold; color: win.ink; text: "传输限速（KiB/s，0 为不限速）" }
             Row {
-                x: 0; y: 152; spacing: 12
-                LimitField { id: uploadLimit; title: "总上传限速"; minValue: 20; maxValue: 1048576; allowZero: true; width: 254; input.objectName: "uploadLimit" }
-                LimitField { id: downloadLimit; title: "总下载限速"; minValue: 20; maxValue: 1048576; allowZero: true; width: 254; input.objectName: "downloadLimit" }
+                x: 0; y: 106; spacing: 12
+                LimitField { id: uploadLimit; title: "总上传限速"; minValue: 20; maxValue: 1048576; allowZero: true; width: 256; input.objectName: "uploadLimit" }
+                LimitField { id: downloadLimit; title: "总下载限速"; minValue: 20; maxValue: 1048576; allowZero: true; width: 256; input.objectName: "downloadLimit" }
             }
             Label {
-                x: 0; y: 204; width: parent.width; font.pixelSize: 12; color: win.muted
+                x: 0; y: 152; width: parent.width; font.pixelSize: 11; color: win.muted
                 text: "收到文件时自动保存到默认目录，同名自动重命名且保留至少 2 GiB 可用空间。"
                 wrapMode: Text.WordWrap; elide: Text.ElideNone
             }
             Action {
-                objectName: "loginItemToggle"; x: 0; y: 230; width: 158; height: 32
+                objectName: "loginItemToggle"; x: 0; y: 184; width: 162; height: 32
                 filled: panel.loginStatus === "on"
                 label: panel.loginPending ? "请确认…" : panel.loginStatus === "approval" ? "开机自启 · 去批准" :
                        panel.loginStatus === "on" ? "开机自启 · 已开启" : panel.loginStatus === "off" ? "开机自启 · 已关闭" : "开机自启 · 不可用"
@@ -251,7 +287,7 @@ Rectangle {
                 onClicked: if (enabled) bridge.requestLoginItem(win.localId, panel.loginStatus)
             }
             Label {
-                x: 170; y: 230; width: parent.width - 170; height: 32; font.pixelSize: 12; color: win.muted
+                x: 174; y: 184; width: parent.width - 174; height: 34; font.pixelSize: 11; color: win.muted
                 wrapMode: Text.WordWrap; elide: Text.ElideNone
                 text: panel.loginBlocked ? "被控期间无法更改，请先结束共享。" :
                       panel.loginStatus === "not-installed" ? (Qt.platform.os === "osx" ? "请先移至「应用程序」文件夹。" : "请先使用安装程序安装。") :
@@ -261,14 +297,41 @@ Rectangle {
             }
             Label {
                 objectName: "limitsSaveError"
-                x: 0; y: 268; width: parent.width - 210; height: 24; color: win.danger; font.pixelSize: 12
+                x: 0; anchors.bottom: parent.bottom; width: parent.width - 210; height: 22; color: win.danger; font.pixelSize: 11
                 text: saveLimitsBtn.errorText
             }
         }
 
+        // TAB 3: Appearance (ONLY Dark / Light matte theme — no particle settings)
+        Item {
+            x: 24; y: 98; width: parent.width - 48; height: parent.height - 154
+            visible: win.settingsTab === 3
+            Rectangle {
+                width: parent.width; height: 76; radius: 12; color: win.cInput; border.width: 1; border.color: win.cBorder
+                Column {
+                    x: 16; anchors.verticalCenter: parent.verticalCenter; spacing: 3
+                    Label { text: "主题外观"; font.pixelSize: 13; font.weight: Font.DemiBold; color: win.ink }
+                    Label { text: "极简哑光实色体系，低干扰工具质感。"; font.pixelSize: 11; color: win.muted }
+                }
+                Row {
+                    anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                    Action {
+                        objectName: "themeDark"; width: 82; height: 32; iconName: "moon"; iconSize: 14
+                        label: "深色"; activeTint: win.darkTheme
+                        onClicked: win.setThemeDark(true)
+                    }
+                    Action {
+                        objectName: "themeLight"; width: 82; height: 32; iconName: "sun"; iconSize: 14
+                        label: "浅色"; activeTint: !win.darkTheme
+                        onClicked: win.setThemeDark(false)
+                    }
+                }
+            }
+        }
+
         Row {
-            anchors { right: parent.right; bottom: parent.bottom; rightMargin: 26; bottomMargin: 20 } spacing: 10
-            Action { id: closeBtn; objectName: "closeSettings"; label: "关闭"; onClicked: win.settingsOpen = false }
+            anchors { right: parent.right; bottom: parent.bottom; rightMargin: 24; bottomMargin: 16 } spacing: 8
+            Action { id: closeBtn; objectName: "closeSettings"; width: 76; height: 32; label: "关闭"; onClicked: win.settingsOpen = false }
             SaveAction {
                 id: saveAccessBtn; objectName: "saveAccess"; visible: win.settingsTab === 0
                 owner: win.localId; receipt: win.accessReceipt; valid: panel.pwdValid

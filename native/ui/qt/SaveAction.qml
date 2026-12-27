@@ -12,6 +12,8 @@ Action {
     readonly property bool busy: pending !== ""
     signal committed()
     label: busy ? "保存中…" : "保存"
+    iconName: busy ? "" : "check"
+    iconSize: 14
     enabled: valid && !busy
     opacity: enabled ? 1 : 0.55
     filled: true
