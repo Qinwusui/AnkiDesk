@@ -7,7 +7,7 @@ import sys
 
 # Only test networks, loopback, wildcard binds and fixed public dependency hosts.
 HOSTS = {
-    'github.com', 'codeload.github.com', 'download.qt.io', 'repo.msys2.org', 'repo1.maven.org',
+    'github.com', 'codeload.github.com', 'download.qt.io', 'repo.msys2.org', 'repo1.maven.org', 'repo.maven.apache.org',
     'mirrors.nju.edu.cn', 'mirrors.tuna.tsinghua.edu.cn', 'services.gradle.org', 'proxy.golang.org',
     'www.apple.com', 'www.apache.org', 'schemas.android.com', 'localhost', '127', '127.0.0.1',
     'local', 'public', 'demo', 'configured-server', '192.0.2.', '192.0.2.18', '192.0.2.123',

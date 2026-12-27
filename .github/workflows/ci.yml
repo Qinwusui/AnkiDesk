@@ -123,11 +123,29 @@ jobs:
           if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ]]; then
             sdkmanager 'build-tools;36.0.0'
           fi
-      - name: Build and verify the unsigned community candidate
+      - name: Fetch and verify the Robolectric Android 15 test runtime
         run: |
-          clients/gradlew -p clients --no-daemon --max-workers=2 --console=plain \
+          set -euo pipefail
+          # Robolectric 4.16.1, @Config(sdk = [35]). Resolve the SDK locally in each test worker.
+          version=15-robolectric-13954326-i7
+          jar="android-all-instrumented-$version.jar"
+          dir="$RUNNER_TEMP/robolectric"
+          mkdir -p "$dir"
+          for repo in https://repo.maven.apache.org/maven2 https://repo1.maven.org/maven2; do
+            if curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 240 \
+              -o "$dir/$jar" "$repo/org/robolectric/android-all-instrumented/$version/$jar"; then
+              break
+            fi
+          done
+          echo "06c4c8602d6db7486266a982bc55834ed6dfebd62a0b88daca204139ecf142cb  $dir/$jar" | sha256sum -c -
+      - name: Run Android host tests and build the ARM64 apps
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.offline=true -Drobolectric.dependency.dir=${{ runner.temp }}/robolectric
+        run: |
+          clients/gradlew -p clients --no-daemon --max-workers=2 --console=plain --continue \
             -Parm64Only=true testAndroidHostTest :app:android:assembleDebug :app:android:assembleCandidate
-          bash scripts/ci/check-android.sh
+      - name: Verify the unsigned community candidate
+        run: bash scripts/ci/check-android.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
