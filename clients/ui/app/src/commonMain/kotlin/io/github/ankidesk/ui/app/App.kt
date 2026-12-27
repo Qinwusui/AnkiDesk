@@ -211,6 +211,7 @@ fun SessionHostApp(
     onTogglePointerCapture: ((Boolean) -> Unit)? = null,
     bindCapturedPointerSink: ((CapturedPointerSink?) -> Unit) = {},
     backMenuToggleTick: Int = 0,
+    clipboardForeground: Boolean = true,
 ) {
     val systemDark = isSystemInDarkTheme()
     val darkTheme = remember(graph) { graph.clientPreferences.theme?.let { it == "dark" } } ?: systemDark
@@ -241,7 +242,7 @@ fun SessionHostApp(
                     files = filePanel,
                     useFloatingBall = true,
                     foregroundTick = foregroundTick,
-                    autoClipboard = autoClipboard,
+                    autoClipboard = autoClipboard && clipboardForeground,
                     onToggleAutoClipboard = {
                         autoClipboard = it
                         graph.clientPreferences.autoClipboard = it

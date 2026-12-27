@@ -1,6 +1,8 @@
 package io.github.ankidesk.ui.app
 
-import kotlinx.coroutines.CancellationException
+import okio.Buffer
+import okio.use
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -9,18 +11,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import io.github.ankidesk.session.FileWire
 import io.github.ankidesk.session.TransferInterrupted
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.File
-import java.nio.channels.Channels
-import java.nio.channels.FileChannel
-import java.nio.file.Files
-import java.nio.file.LinkOption
-import java.nio.file.StandardOpenOption
-import java.security.MessageDigest
-import java.util.UUID
 
 private const val OFFER = 1
 private const val ACCEPT = 2
@@ -46,14 +36,8 @@ internal class LocalPause(val reason: String) : Exception(reason)
 
 internal data class BatchOffer(val id: String, val summary: String, val entries: Int, val size: Long, val hash: String, val paste: Boolean)
 
-private fun encode(code: Int, block: DataOutputStream.() -> Unit = {}): ByteArray {
-    val bytes = ByteArrayOutputStream()
-    DataOutputStream(bytes).use {
-        it.writeByte(code)
-        it.block()
-    }
-    return bytes.toByteArray()
-}
+private fun encode(code: Int, block: Buffer.() -> Unit = {}): ByteArray =
+    Buffer().apply { writeByte(code); block() }.readByteArray()
 
 internal fun FileEntry.metadata(): ByteArray =
     encode(META) {
@@ -64,13 +48,13 @@ internal fun FileEntry.metadata(): ByteArray =
         writeLong(item.modified)
     }
 
-private fun DataInputStream.hash(): ByteArray = ByteArray(32).also { readFully(it) }
+private fun Buffer.hash(): ByteArray = ByteArray(32).also { readFully(it) }
 
-private fun digest() = MessageDigest.getInstance("SHA-256")
+private fun digest() = TransferDigest()
 
-private fun packet(data: ByteArray, expected: Int): DataInputStream {
+private fun packet(data: ByteArray, expected: Int): Buffer {
     require(data.size in 1..16 * 1024 + 16)
-    val input = DataInputStream(ByteArrayInputStream(data))
+    val input = Buffer().write(data)
     val code = input.readUnsignedByte()
     if (code == STOP) {
         throw PeerStop(
@@ -112,12 +96,12 @@ internal suspend fun FileWire.completedOffer() {
     withTimeoutOrNull(5_000) { next(CLOSE) }
 }
 
-private suspend fun FileWire.next(code: Int): DataInputStream = packet(receive(), code)
+private suspend fun FileWire.next(code: Int): Buffer = packet(receive(), code)
 
 internal suspend fun FileWire.readOffer(): BatchOffer {
     val data = withTimeoutOrNull(15_000) { next(OFFER) } ?: throw TransferInterrupted()
     val offer = with(data) { BatchOffer(readUTF(), readUTF(), readInt(), readLong(), readUTF(), readBoolean()) }
-    require(UUID.fromString(offer.id).toString() == offer.id && offer.hash.matches(Regex("[0-9a-f]{64}")))
+    require(Uuid.parse(offer.id).toString() == offer.id && offer.hash.matches(Regex("[0-9a-f]{64}")))
     require(offer.size >= 0 && offer.entries in 1..MAX_ENTRIES && validComponent(offer.summary) && data.available() == 0)
     return offer
 }
@@ -163,7 +147,7 @@ internal class FilePacer(private val limit: () -> Long) {
             due = 0
             return
         }
-        val now = System.nanoTime()
+        val now = transferNanos()
         due = maxOf(due, now) + bytes * 1_000_000_000L / rate
         val wait = (due - now) / 1_000_000L
         if (wait > 0) delay(wait)
@@ -225,7 +209,7 @@ internal class FileStream(
         val bytes = ByteArray(PAYLOAD)
         val source = store.item(item.ref)
         require(!source.folder && source.size == item.size && source.modified == item.modified) { "Source changed" }
-        store.read(item.ref).buffered(128 * 1024).use { input ->
+        store.read(item.ref).asBufferedSource().use { input ->
             var position = 0L
             val before = digest()
             if (offset > 0) progress(index, item.name, transferred, true)
@@ -237,7 +221,7 @@ internal class FileStream(
                 hash.update(bytes, 0, n)
                 position += n
             }
-            if (offset > 0 && !MessageDigest.isEqual(before.digest(), prefix)) throw LocalPause("changed")
+            if (offset > 0 && !sameDigest(before.digest(), prefix)) throw LocalPause("changed")
             transferred += offset
             val chunk = digest()
             while (position < item.size) {
@@ -259,7 +243,7 @@ internal class FileStream(
                 transferred += n
                 progress(index, item.name, transferred, false)
             }
-            if (input.read() != -1 || store.item(item.ref).modified != source.modified) throw LocalPause("changed")
+            if (!input.exhausted() || store.item(item.ref).modified != source.modified) throw LocalPause("changed")
         }
         tx.put(
             encode(END_FILE) {
@@ -269,7 +253,7 @@ internal class FileStream(
         )
     }
 
-    suspend fun receive(task: FileTask, receipt: Receipt, onVerified: () -> Unit = {}, onPublished: (String) -> Unit) {
+    suspend fun receive(task: FileTask, receipt: Receipt, onVerified: suspend () -> Unit = {}, onPublished: (String) -> Unit) {
         val root = task.destination
         require(task.approved && root.isNotEmpty())
         val label = if (task.paste) store.folderLabel(root).take(1024) else ""
@@ -281,7 +265,7 @@ internal class FileStream(
         transferred = manifest.entries.take(start).sumOf { it.item.size }
         val resumeItem = manifest.entries.getOrNull(start)?.item
         val stage = if (resumeItem != null && !resumeItem.folder) store.stage(root, task.localKey + "-" + start) else null
-        val offset = stage?.length() ?: 0L
+        val offset = stage?.byteCount() ?: 0L
         require(offset in 0..(resumeItem?.size ?: 0L))
         if (store.available(root) - RESERVE_BYTES < manifest.total - transferred - offset) throw LocalPause("space")
         progress(start, resumeItem?.name.orEmpty(), transferred + offset, true)
@@ -335,47 +319,39 @@ internal class FileStream(
         return manifest
     }
 
-    private suspend fun receiveFile(index: Int, item: LocalItem, part: File, offset: Long, root: String, parent: String): String {
-        require(part.length() == offset && !Files.isSymbolicLink(part.toPath()))
+    private suspend fun receiveFile(index: Int, item: LocalItem, part: TransferFile, offset: Long, root: String, parent: String): String {
+        require(part.byteCount() == offset)
         var position = offset
         val chunk = digest()
-        FileChannel.open(part.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { file ->
-            require(file.size() == offset)
-            file.position(offset)
-            val out = Channels.newOutputStream(file).buffered(128 * 1024)
-            try {
-                while (position < item.size) {
-                    val data = wire.next(DATA)
-                    require(data.readInt() == index && data.readLong() == position)
-                    val expected = data.hash()
-                    val n = data.available()
-                    require(n in 1..PAYLOAD && n <= item.size - position)
-                    val bytes = ByteArray(n).also { data.readFully(it) }
-                    if (!MessageDigest.isEqual(chunk.digest(bytes), expected)) throw LocalPause("checksum")
-                    if (position / (4 * MIB) != (position + n) / (4 * MIB) && store.available(
-                            root,
-                        ) < RESERVE_BYTES + n
-                    ) {
-                        throw LocalPause("space")
-                    }
-                    pacer.acquire(n)
-                    out.write(bytes)
-                    position += n
-                    transferred += n
-                    progress(index, item.name, transferred, false)
-                    rx.consumed()
+        part.appendVerified(offset) { out ->
+            while (position < item.size) {
+                val data = wire.next(DATA)
+                require(data.readInt() == index && data.readLong() == position)
+                val expected = data.hash()
+                val n = data.available()
+                require(n in 1..PAYLOAD && n <= item.size - position)
+                val bytes = ByteArray(n).also { data.readFully(it) }
+                if (!sameDigest(chunk.digest(bytes), expected)) throw LocalPause("checksum")
+                if (position / (4 * MIB) != (position + n) / (4 * MIB) && store.available(
+                        root,
+                    ) < RESERVE_BYTES + n
+                ) {
+                    throw LocalPause("space")
                 }
-            } finally {
-                out.flush()
-                file.force(true)
+                pacer.acquire(n)
+                out.write(bytes)
+                position += n
+                transferred += n
+                progress(index, item.name, transferred, false)
+                rx.consumed()
             }
         }
         val end = wire.next(END_FILE)
         require(end.readInt() == index)
         val expected = end.hash()
         progress(index, item.name, transferred, true)
-        if (part.length() != item.size || !MessageDigest.isEqual(hashFile(part), expected)) {
-            part.delete()
+        if (part.byteCount() != item.size || !sameDigest(hashFile(part), expected)) {
+            part.discard()
             throw LocalPause("checksum")
         }
         return store.publish(root, parent, item.name, part, expected)

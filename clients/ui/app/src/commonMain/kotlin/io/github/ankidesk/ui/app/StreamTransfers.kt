@@ -25,28 +25,33 @@ import io.github.ankidesk.session.FileAuthenticationFailure
 import io.github.ankidesk.session.FileTransport
 import io.github.ankidesk.session.FileWire
 import io.github.ankidesk.session.TransferInterrupted
-import java.io.File
-import java.security.MessageDigest
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okio.ByteString.Companion.encodeUtf8
+import okio.IOException
+import kotlin.concurrent.Volatile
 import kotlin.random.Random
+import kotlin.time.Clock
+import kotlin.time.TimeSource
+import kotlin.uuid.Uuid
 
 internal const val DAY_MS = 86_400_000L
 private const val KEEP_MS = DAY_MS * 7
 private const val MAX_TASKS = 256
 
-private fun now() = System.currentTimeMillis()
+private fun now() = Clock.System.now().toEpochMilliseconds()
+
+private val origin = TimeSource.Monotonic.markNow()
+internal fun transferNanos() = origin.elapsedNow().inWholeNanoseconds
 
 private fun day() = now() / DAY_MS
 
-private fun randomId() = UUID.randomUUID().toString()
+private fun randomId() = Uuid.random().toString()
 
 internal fun transferNamespace(owner: SessionState.SignedIn): String =
-    MessageDigest
-        .getInstance("SHA-256")
-        .digest(connectionPasswordScope(owner.serverUrl, owner.user.id, requireNotNull(owner.currentDeviceId)).toByteArray())
-        .hex()
+    connectionPasswordScope(owner.serverUrl, owner.user.id, requireNotNull(owner.currentDeviceId)).encodeUtf8().sha256().hex()
 
 internal fun InboxTrust.charge(bytes: Long, today: Long): InboxTrust? {
     val consumed = if (today == day) used else 0L
@@ -78,7 +83,7 @@ internal fun effectiveLimit(global: Long, task: Long, rtt: Long?): Long {
 internal class StreamTransfers(
     private val transport: FileTransport,
     private val store: TransferStorage,
-    directory: File,
+    directory: TransferFile,
     parent: CoroutineScope,
     private val remoteLatency: () -> Long?,
     private val defaultAutoReceiveDestination: (() -> String?)? = null,
@@ -93,11 +98,11 @@ internal class StreamTransfers(
         @Volatile var id: String?,
     )
 
-    private val active = AtomicReference<Lease?>(null)
-    private val useMobile = ConcurrentHashMap.newKeySet<String>()
-    private val retry = ConcurrentHashMap<String, Long>()
-    private val failures = ConcurrentHashMap<String, Int>()
-    private val writeLock = Any()
+    private val active = MutableStateFlow<Lease?>(null)
+    private val useMobile = MutableStateFlow(emptySet<String>())
+    private val retry = MutableStateFlow(emptyMap<String, Long>())
+    private val failures = MutableStateFlow(emptyMap<String, Int>())
+    private val writeLock = Mutex()
 
     private fun task(id: String) = state.value.tasks.firstOrNull { it.id == id }
 
@@ -107,8 +112,8 @@ internal class StreamTransfers(
         state.update { old -> old.copy(tasks = old.tasks.map { if (it.id == id) block(it) else it }) }
     }
 
-    private fun save() {
-        synchronized(writeLock) { if (scope.isActive) journal.persist(state.value) }
+    private suspend fun save() {
+        writeLock.withLock { if (scope.isActive) journal.persist(state.value) }
     }
 
     private fun persistLater() {
@@ -126,17 +131,17 @@ internal class StreamTransfers(
         scope.launch {
             var nextCleanup = 0L
             while (isActive) {
-                if (active.get() == null && now() >= nextCleanup) {
+                if (active.value == null && now() >= nextCleanup) {
                     state.value.tasks.filter { now() - it.updated > KEEP_MS && it.phase != TransferPhase.Queued }.forEach { expired ->
-                        if (active.get()?.id != expired.id) runCatching { remove(expired) }
+                        if (active.value?.id != expired.id) runCatching { remove(expired) }
                     }
                     nextCleanup = now() + 60_000L
                 }
-                if (transport.connected && active.get() == null) {
+                if (transport.connected && active.value == null) {
                     state.value.tasks
                         .firstOrNull {
                             it.outgoing && (it.phase == TransferPhase.Queued || it.phase == TransferPhase.Interrupted) &&
-                                (retry[it.id] ?: 0) <= now()
+                                (retry.value[it.id] ?: 0) <= now()
                         }?.let { pending ->
                             claim(pending.id) { outgoing(pending.id) }
                         }
@@ -146,7 +151,7 @@ internal class StreamTransfers(
         }
         scope.launch {
             while (isActive) {
-                val t = active.get()?.id?.let(::task)
+                val t = active.value?.id?.let(::task)
                 if (t != null && !t.finished && t.phase !in stopped && isMobileBlocked(t.id)) {
                     halt(t.id, TransferPhase.Mobile, "mobile")
                 }
@@ -212,23 +217,24 @@ internal class StreamTransfers(
                 interrupted(id, "network")
             }
 
-            is FileAuthenticationFailure, is SecurityException -> {
+            is FileAuthenticationFailure -> {
                 status(id, TransferPhase.Failed, "access")
             }
 
-            is java.io.IOException -> {
+            is IOException -> {
                 status(id, TransferPhase.Failed, "io")
             }
 
             else -> {
-                status(id, TransferPhase.Failed, "invalid")
+                status(id, TransferPhase.Failed, if (isAccessDenied(e)) "access" else "invalid")
             }
         }
     }
 
     private fun interrupted(id: String, message: String) {
-        val consecutive = failures.compute(id) { _, previous -> minOf(5, (previous ?: 0) + 1) } ?: 1
-        retry[id] = now() + (3000L shl (consecutive - 1)) + Random.nextLong(500, 2000)
+        val consecutive = failures.updateAndGet { it + (id to minOf(5, (it[id] ?: 0) + 1)) }.getValue(id)
+        val next = now() + (3000L shl (consecutive - 1)) + Random.nextLong(500, 2000)
+        retry.update { it + (id to next) }
         status(id, TransferPhase.Interrupted, message)
     }
 
@@ -236,7 +242,11 @@ internal class StreamTransfers(
         change(id) { it.copy(phase = phase, speed = 0, error = error) }
     }
 
-    private fun isMobileBlocked(id: String) = !state.value.alwaysMobile && id !in useMobile && store.mobile()
+    private fun isMobileBlocked(id: String) = !state.value.alwaysMobile && id !in useMobile.value && store.mobile()
+
+    override fun discardDraft(refs: List<String>) {
+        if (refs.isNotEmpty()) scope.launch { store.releaseSources(refs) }
+    }
 
     override fun queue(peer: String, sources: List<String>, paste: Boolean) {
         if (peer.isBlank() || sources.isEmpty() || sources.size > MAX_ENTRIES) return
@@ -314,6 +324,7 @@ internal class StreamTransfers(
                     awaitApproval(id)
                 }
                 complete(id)
+                store.releaseSources(initial.sources)
             }
         }
         val onRoute: (io.github.ankidesk.session.TransferRoute) -> Unit = { route ->
@@ -457,14 +468,14 @@ internal class StreamTransfers(
     }
 
     private fun stream(id: String, wire: FileWire): FileStream {
-        var tick = System.nanoTime()
+        var tick = transferNanos()
         var done = -1L
         var published = 0L
         var ceiling = 0L
         var deadline = 0L
-        var lastCheckpoint = System.nanoTime()
+        var lastCheckpoint = transferNanos()
         return FileStream(wire, store, {
-            val ts = System.nanoTime()
+            val ts = transferNanos()
             if (ts >= deadline) {
                 if (isMobileBlocked(id)) throw LocalPause("mobile")
                 val b = state.value
@@ -474,7 +485,7 @@ internal class StreamTransfers(
             }
             ceiling
         }) { index, name, bytes, checking ->
-            val time = System.nanoTime()
+            val time = transferNanos()
             if (done < 0L) {
                 done = bytes
                 tick = time
@@ -513,7 +524,7 @@ internal class StreamTransfers(
                     done = bytes
                     tick = time
                 }
-                failures.remove(id)
+                failures.update { it - id }
                 if (time - lastCheckpoint > 10_000_000_000L) {
                     persistLater()
                     lastCheckpoint = time
@@ -523,11 +534,11 @@ internal class StreamTransfers(
         }
     }
 
-    private fun complete(id: String) {
+    private suspend fun complete(id: String) {
         change(id) { it.copy(phase = TransferPhase.Complete, index = it.entries, bytes = it.total, speed = 0, updated = now(), error = "") }
-        useMobile.remove(id)
-        retry.remove(id)
-        failures.remove(id)
+        useMobile.update { it - id }
+        retry.update { it - id }
+        failures.update { it - id }
         save()
         // A completed receipt is removed by clean() with its task, after the file handle has closed.
     }
@@ -566,7 +577,8 @@ internal class StreamTransfers(
         if (!t.outgoing || t.phase !in setOf(TransferPhase.Paused, TransferPhase.Failed) || sources.isEmpty()) return
         // Keep the advertised manifest and peer identity: a new URI cannot silently substitute different content.
         change(id) { it.copy(sources = sources.distinct(), phase = TransferPhase.Queued, updated = now(), error = "") }
-        retry.remove(id)
+        discardDraft(t.sources - sources.toSet())
+        retry.update { it - id }
         persistLater()
     }
 
@@ -579,7 +591,7 @@ internal class StreamTransfers(
     }
 
     private fun halt(id: String, phase: TransferPhase, reason: String) {
-        val owner = active.get()?.takeIf { it.id == id }
+        val owner = active.value?.takeIf { it.id == id }
         status(id, phase, reason)
         owner?.job?.cancel()
         scope.launch {
@@ -626,8 +638,8 @@ internal class StreamTransfers(
                 ) {
                     return
                 }
-                if (action == TransferAction.MobileOnce) useMobile.add(id)
-                retry.remove(id)
+                if (action == TransferAction.MobileOnce) useMobile.update { it + id }
+                retry.update { it - id }
                 status(id, if (task.outgoing) TransferPhase.Queued else TransferPhase.Interrupted)
             }
         }
@@ -635,22 +647,24 @@ internal class StreamTransfers(
     }
 
     private fun clean(t: FileTask) {
-        if (!t.outgoing) {
+        if (t.outgoing) {
+            store.releaseSources(t.sources)
+        } else {
             val f = journal.receipt(t)
-            if (t.phase != TransferPhase.Complete && f.exists() && t.destination.isNotEmpty()) {
+            if (t.phase != TransferPhase.Complete && f.present() && t.destination.isNotEmpty()) {
                 runCatching {
-                    Receipt(f).use { store.stage(t.destination, t.localKey + "-" + it.count).delete() }
+                    Receipt(f).use { store.stage(t.destination, t.localKey + "-" + it.count).discard() }
                 }
             }
-            f.delete()
+            f.discard()
         }
-        retry.remove(t.id)
-        useMobile.remove(t.id)
-        failures.remove(t.id)
+        retry.update { it - t.id }
+        useMobile.update { it - t.id }
+        failures.update { it - t.id }
     }
 
-    private fun remove(t: FileTask) {
-        if (active.get()?.id == t.id) return
+    private suspend fun remove(t: FileTask) {
+        if (active.value?.id == t.id) return
         clean(t)
         state.update { b -> b.copy(tasks = b.tasks.filterNot { it.id == t.id }) }
         save()

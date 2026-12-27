@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -89,6 +90,7 @@ internal class FilePanelState(val center: TransferCenter) {
 internal fun rememberFilePanel(center: TransferCenter?): FilePanelState? {
     if (center == null) return null
     val state = remember(center) { FilePanelState(center) }
+    DisposableEffect(state) { onDispose { center.discardDraft(state.draft) } }
     state.tools = transferTools(state::add) { state.folder = it }
     return state
 }
@@ -111,7 +113,7 @@ internal fun FileTransferPanel(graph: AnkiAppGraph, panel: FilePanelState, local
     val devices by remember(graph) { graph.observeDevices() }.collectAsState(initial = emptyList())
     val peers =
         devices.filter {
-            it.id != localId && it.platform in setOf(DevicePlatform.MacOs, DevicePlatform.Windows, DevicePlatform.Android)
+            it.id != localId && it.platform in setOf(DevicePlatform.MacOs, DevicePlatform.Windows, DevicePlatform.Android, DevicePlatform.Ios)
         }
     val selected = peers.firstOrNull { it.id == panel.selected }
     var settings by remember { mutableStateOf(false) }
@@ -197,7 +199,7 @@ internal fun FileTransferPanel(graph: AnkiAppGraph, panel: FilePanelState, local
                                                 }
                                             }
                                         }, Modifier.weight(1f), enabled = selected != null || codeTarget != null)
-                                        SmallButton(label("清空", "Clear"), panel::clear)
+                                        SmallButton(label("清空", "Clear")) { center.discardDraft(panel.draft); panel.clear() }
                                     }
                                 }
                                 AnkiText(

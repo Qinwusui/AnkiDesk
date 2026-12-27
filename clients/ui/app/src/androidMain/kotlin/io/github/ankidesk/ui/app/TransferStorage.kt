@@ -1,130 +1,26 @@
 package io.github.ankidesk.ui.app
 
+import okio.BufferedSink
+import okio.buffer
+import okio.source
+import okio.sink
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.text.Normalizer
-import java.util.Locale
 import java.util.UUID
+import java.text.Normalizer
 
-internal const val MAX_ENTRIES = 100_000
-internal const val RESERVE_BYTES = 2L * GIB
-private const val MAX_NAMES = 32 * 1024 * 1024
-private const val MAX_DEPTH = 64
-private val reserved = Regex("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?")
-
-internal fun validComponent(value: String): Boolean =
-    value.isNotBlank() && value !in setOf(".", "..") && value.last() !in ". " && value.toByteArray().size <= 240 &&
-        value.none { it.isISOControl() || it in "/\\:*?\"<>|" } && !reserved.matches(value)
-
-internal fun uniqueName(name: String, ordinal: Int): String {
-    require(validComponent(name))
-    if (ordinal == 0) return name
-    val split = name.lastIndexOf('.').takeIf { it > 0 && name.length - it < 32 } ?: name.length
-    var base = name.take(split)
-    val suffix = " ($ordinal)" + name.substring(split)
-    while ((base + suffix).toByteArray().size > 240) base = base.dropLast(1)
-    return base.trimEnd { it.isHighSurrogate() } + suffix
-}
-
-internal data class LocalItem(val ref: String, val name: String, val folder: Boolean, val size: Long, val modified: Long)
-
-internal data class FileEntry(val item: LocalItem, val parent: Int)
-
-internal data class FileManifest(val entries: List<FileEntry>, val total: Long, val hash: String)
-
-internal interface TransferStorage {
-    fun item(ref: String): LocalItem
-
-    fun children(ref: String): List<LocalItem>
-
-    fun read(ref: String): InputStream
-
-    fun folderLabel(ref: String): String
-
-    fun available(ref: String): Long
-
-    fun createFolder(root: String, parent: String, name: String): String
-
-    fun stage(root: String, key: String): File
-
-    suspend fun publish(root: String, parent: String, name: String, stage: File, digest: ByteArray): String
-
-    fun mobile(): Boolean = false
-
-    fun background(task: FileTask?) = Unit
-}
-
-internal class ManifestBuilder {
-    private val digest = MessageDigest.getInstance("SHA-256")
-    private val entries = mutableListOf<FileEntry>()
-    private var bytes = 0L
-    private var nameSize = 0
-    private val depths = mutableListOf<Int>()
-    private val names = hashSetOf<String>()
-    private val suffixes = mutableMapOf<String, Int>()
-
-    fun append(parent: Int, source: LocalItem, rename: Boolean) {
-        require(entries.size < MAX_ENTRIES && parent >= -1 && parent < entries.size && (parent < 0 || entries[parent].item.folder))
-        val depth = if (parent < 0) 1 else depths[parent] + 1
-        require(depth <= MAX_DEPTH && source.size >= 0 && (!source.folder || source.size == 0L))
-        depths.add(depth)
-        require(validComponent(source.name)) { "Unsafe file name" }
-        var name = source.name
-        val baseKey = "$parent:" + source.name.lowercase(Locale.ROOT)
-        var index = suffixes[baseKey] ?: 0
-        while (!names.add("$parent:" + Normalizer.normalize(name, Normalizer.Form.NFC).lowercase(Locale.ROOT))) {
-            require(rename) { "Duplicate entry" }
-            name = uniqueName(source.name, ++index)
-        }
-        if (index > 0) suffixes[baseKey] = index
-        nameSize += name.toByteArray().size
-        require(nameSize <= MAX_NAMES)
-        val entry = FileEntry(source.copy(name = name), parent)
-        entries.add(entry)
-        bytes = Math.addExact(bytes, source.size)
-        digest.update(entry.metadata())
-    }
-
-    fun finish(): FileManifest {
-        require(entries.isNotEmpty())
-        return FileManifest(entries, bytes, digest.digest().hex())
-    }
-}
-
-internal fun ByteArray.hex(): String = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-
-internal suspend fun indexSources(storage: TransferStorage, sources: List<String>): FileManifest {
-    val builder = ManifestBuilder()
-    val visited = hashSetOf<String>()
-    var count = 0
-
-    suspend fun visit(item: LocalItem, parent: Int) {
-        currentCoroutineContext().ensureActive()
-        val position = count++
-        builder.append(parent, item, true)
-        if (item.folder) {
-            require(visited.add(item.ref)) { "Recursive folder" }
-            storage.children(item.ref).sortedWith(compareBy({ it.name }, { it.ref })).forEach { visit(it, position) }
-        }
-    }
-    sources.distinct().forEach { visit(storage.item(it), -1) }
-    return builder.finish()
-}
-
-internal suspend fun hashFile(file: File): ByteArray {
+internal actual suspend fun hashFile(file: TransferFile): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
     val bytes = ByteArray(128 * 1024)
     file.inputStream().use { input ->
@@ -139,7 +35,7 @@ internal suspend fun hashFile(file: File): ByteArray {
 }
 
 /** All state lives under a server + account + device namespace, never under a peer-supplied name. */
-internal class TransferJournal(val directory: File) {
+internal actual class TransferJournal actual constructor(val directory: TransferFile) {
     private val board = directory.resolve("queue.json")
     private val json =
         Json {
@@ -164,7 +60,7 @@ internal class TransferJournal(val directory: File) {
         }
     }
 
-    fun load(): TransferBoard {
+    actual fun load(): TransferBoard {
         if (!board.isFile) return TransferBoard()
         return try {
             json.decodeFromString<TransferBoard>(board.readText())
@@ -175,7 +71,7 @@ internal class TransferJournal(val directory: File) {
         }
     }
 
-    fun persist(value: TransferBoard) {
+    actual fun persist(value: TransferBoard) {
         val temp = directory.resolve("queue.tmp")
         FileOutputStream(temp).use {
             it.write(json.encodeToString(value).toByteArray())
@@ -184,18 +80,18 @@ internal class TransferJournal(val directory: File) {
         Files.move(temp.toPath(), board.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
     }
 
-    fun receipt(task: FileTask): File {
+    actual fun receipt(task: FileTask): TransferFile {
         require(UUID.fromString(task.localKey).toString() == task.localKey)
         return directory.resolve("${task.localKey}.receipt")
     }
 }
 
 /** Append only after publishing an entry. A partially written trailing record can be replayed. */
-internal class Receipt(file: File) : AutoCloseable {
+internal actual class Receipt actual constructor(file: TransferFile) : AutoCloseable {
     private val stream = java.io.RandomAccessFile(file, "rw")
     private val folders = mutableMapOf<Int, String>()
-    var count = 0
-        private set
+    private var completed = 0
+    actual val count get() = completed
     var lastSaved = ""
         private set
 
@@ -205,10 +101,10 @@ internal class Receipt(file: File) : AutoCloseable {
             try {
                 val folder = stream.readBoolean()
                 val path = stream.readUTF()
-                if (folder) folders[count] = path
+                if (folder) folders[completed] = path
                 lastSaved = path
-                count++
-                require(count <= MAX_ENTRIES)
+                completed++
+                require(completed <= MAX_ENTRIES)
             } catch (_: java.io.EOFException) {
                 stream.setLength(position)
                 break
@@ -216,16 +112,34 @@ internal class Receipt(file: File) : AutoCloseable {
         }
     }
 
-    fun parent(root: String, index: Int): String = if (index < 0) root else folders.getValue(index)
+    actual fun parent(root: String, index: Int): String = if (index < 0) root else folders.getValue(index)
 
-    fun commit(folder: Boolean, path: String) {
+    actual fun commit(folder: Boolean, path: String) {
         stream.writeBoolean(folder)
         stream.writeUTF(path)
         stream.fd.sync()
-        if (folder) folders[count] = path
+        if (folder) folders[completed] = path
         lastSaved = path
-        count++
+        completed++
     }
 
-    override fun close() = stream.close()
+    actual override fun close() = stream.close()
+}
+
+internal actual typealias TransferFile = File
+internal actual typealias TransferInput = InputStream
+internal actual fun isAccessDenied(e: Exception) = e is SecurityException
+internal actual fun normalizedFilename(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFC)
+internal actual fun TransferInput.asBufferedSource() = source().buffer()
+internal actual fun TransferFile.byteCount() = length()
+internal actual fun TransferFile.present() = exists()
+internal actual fun TransferFile.discard() { delete() }
+internal actual suspend fun TransferFile.appendVerified(offset: Long, write: suspend (BufferedSink) -> Unit) {
+    require(!Files.isSymbolicLink(toPath()))
+    FileChannel.open(toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { file ->
+        require(file.size() == offset)
+        file.position(offset)
+        val out = Channels.newOutputStream(file).sink().buffer()
+        try { write(out) } finally { out.flush(); file.force(true) }
+    }
 }

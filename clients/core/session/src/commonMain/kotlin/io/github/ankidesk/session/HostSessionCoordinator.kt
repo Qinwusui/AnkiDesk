@@ -711,7 +711,7 @@ private fun passwordRequiredMessage() =
     ControlMessage(auth_result = AuthResult(accepted = false, reject_code = AuthRejectCode.AUTH_REJECT_CODE_PASSWORD_REQUIRED))
 
 private class HostPeerSessionState(val sessionId: String, val controllerId: String) {
-    @Volatile
+    @kotlin.concurrent.Volatile
     var authenticated: Boolean = false
     var accountSecret: ByteArray? = null
     var proofRevision: Long = -1

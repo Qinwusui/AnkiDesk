@@ -1,0 +1,5 @@
+*.p8
+*.ipa
+*.xcarchive/
+*.mobileprovision
+*.xcresult/

@@ -67,6 +67,9 @@ private const val TOOLBAR_AUTO_HIDE_MS = 8_000L
 private const val MAX_KEYBOARD_INSET_FRACTION = 0.85f
 private const val COMPACT_LANDSCAPE_HEIGHT_DP = 520
 
+// Native shells may supply the collapsed handle while retaining Android's menu and input semantics.
+val LocalSessionOverlay = androidx.compose.runtime.staticCompositionLocalOf<((Boolean, ((SessionIntent) -> Unit)?) -> Unit)?> { null }
+
 @Composable
 fun SessionScreen(
     store: SessionStore,
@@ -92,6 +95,9 @@ fun SessionScreen(
 ) {
     val state by store.state.collectAsState()
     val strings = sessionStrings(isZh)
+    val overlay = LocalSessionOverlay.current
+    val showHandle = state.remote.phase == RemoteSessionPhase.Active && !state.toolbarExpanded
+    LaunchedEffect(store, showHandle) { overlay?.invoke(showHandle, store::dispatch) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(store) { store.dispatch(SessionIntent.Start) }
     LaunchedEffect(windowFocused) { if (!windowFocused) store.dispatch(SessionIntent.ReleaseInputs) }
@@ -103,6 +109,7 @@ fun SessionScreen(
     DisposableEffect(store) {
         bindPointerCaptureDispatcher(store::dispatch)
         onDispose {
+            overlay?.invoke(false, null)
             bindPointerCaptureDispatcher(null)
             store.dispatch(SessionIntent.ReleaseInputs)
         }
@@ -456,6 +463,7 @@ private fun BoxScope.SessionOverlays(
             color = Color.White,
         )
     }
+    if (useFloatingBall && !state.toolbarExpanded && LocalSessionOverlay.current != null) return
     if (useFloatingBall) {
         SessionFloatingBall(
             state = state,

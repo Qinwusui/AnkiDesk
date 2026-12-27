@@ -78,6 +78,8 @@ internal data class TransferBoard(
 internal interface TransferCenter {
     val board: StateFlow<TransferBoard>
 
+    fun discardDraft(refs: List<String>) {}
+
     fun queue(peer: String, sources: List<String>, paste: Boolean)
 
     fun queueByCode(connectCode: String, sources: List<String>) {}

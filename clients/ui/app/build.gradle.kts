@@ -15,6 +15,9 @@ kotlin {
     }
 
     sourceSets {
+        if (providers.gradleProperty("ankidesk.iosLoopback").orNull == "true") {
+            named("iosSimulatorArm64Main").get().kotlin.srcDir(rootDir.resolve("iosApp/Tests"))
+        }
         if (providers.gradleProperty("ankidesk.interop").orNull == "true") {
             androidMain.get().kotlin.srcDir("src/fileInterop/kotlin")
             androidMain.get().kotlin.srcDir("src/fileTestStorage/kotlin")
@@ -24,6 +27,7 @@ kotlin {
         }
         commonMain.dependencies {
             implementation(libs.kotlinx.serialization.json)
+            implementation(libs.okio)
             api(project(":ui:designsystem"))
             api(project(":core:domain"))
             api(project(":core:database"))
