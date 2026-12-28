@@ -264,6 +264,29 @@ class Bridge final : public QObject {
             send({{"v", 1}, {"op", action}, {"peer", id}, {"nonce", nonce}});
     }
     Q_INVOKABLE void logout() { send({{"v", 1}, {"op", "logout"}}); }
+    Q_INVOKABLE void proxyTest(const QString &mode, const QString &host, int port, const QString &username,
+                               const QString &password, bool keepSavedPassword) {
+        send({{"v", 1},
+              {"op", "proxy-test"},
+              {"mode", mode},
+              {"host", host.trimmed()},
+              {"port", port},
+              {"username", username},
+              {"password", password},
+              {"keepSavedPassword", keepSavedPassword}});
+    }
+    Q_INVOKABLE void proxySave(const QString &mode, const QString &host, int port, const QString &username,
+                               const QString &password, bool keepSavedPassword) {
+        send({{"v", 1},
+              {"op", "proxy-save"},
+              {"mode", mode},
+              {"host", host.trimmed()},
+              {"port", port},
+              {"username", username},
+              {"password", password},
+              {"keepSavedPassword", keepSavedPassword}});
+    }
+    Q_INVOKABLE void proxyRetry() { send({{"v", 1}, {"op", "proxy-retry"}}); }
     Q_INVOKABLE void backgroundRate(QString sid, QString peer, int fps) {
         if (fps == 5 || fps == 10 || fps == 15 || fps == 30)
             send({{"v", 1}, {"op", "background-fps"}, {"sid", sid}, {"peer", peer}, {"fps", fps}});

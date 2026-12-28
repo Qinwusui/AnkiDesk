@@ -5,9 +5,8 @@
 #include "../transfer/disk_mac.hpp"
 #include "rtc_signal_mac.hpp"
 #include "transfer_protocol.hpp"
-#ifdef AD_TEST_ORIGIN
 #include "turn_tls.hpp"
-#endif
+#include "../agent/proxy_json.hpp"
 static void process(Json &init) {
     auto sid = init.at("sid").get<std::string>(), local = init.at("local").get<std::string>(),
          peer = init.at("peer").get<std::string>();
@@ -20,23 +19,31 @@ static void process(Json &init) {
     t::require(hex.size() == 64 && sodium_hex2bin(secret.data.data(), 32, hex.data(), hex.size(), nullptr,
                                                   nullptr, nullptr) == 0);
     sodium_memzero(hex.data(), hex.size());
-    bool labTLS = false;
-#ifdef AD_TEST_ORIGIN
-    // The upstream RTC framework has no injectable test CA. Keep private lab
-    // trust local to this worker. Preview uses the system-verified turns: URL.
+    bool useLocalBridge = false;
     std::unique_ptr<ad::turn::Relay> tls;
-    if (route == 3) {
+    ad::proxy::WireProxy wireProxy;
+    if (init.contains("proxy")) {
+        wireProxy = ad::proxy::fromJson(init.at("proxy"));
+        ad::proxy::wipeJsonPassword(init);
+    }
+    if (route == 3 && (wireProxy.active()
+#ifdef AD_TEST_ORIGIN
+                       || true
+#endif
+                       )) {
         const auto &ice = init.at("ice");
         t::require(ice.is_array() && ice.size() == 1);
-        tls = std::make_unique<ad::turn::Relay>(ice.at(0).at("url").get<std::string>(),
-                                                init.at("labTurnCA").get<std::string>());
-        labTLS = true;
-    }
+        std::string cert;
+#ifdef AD_TEST_ORIGIN
+        cert = init.value("labTurnCA", "");
 #endif
+        tls = std::make_unique<ad::turn::Relay>(ice.at(0).at("url").get<std::string>(), cert, wireProxy);
+        useLocalBridge = true;
+    }
     auto factory = [RTCPeerConnectionFactory new];
     auto options = [RTCPeerConnectionFactoryOptions new];
     options.ignoreVPNNetworkAdapter = NO;
-    if (labTLS || init.at("loopback").get<bool>()) {
+    if (useLocalBridge || init.at("loopback").get<bool>()) {
         options.ignoreLoopbackNetworkAdapter = NO;
         options.ignoreWiFiNetworkAdapter = YES;
         options.ignoreVPNNetworkAdapter = YES;
@@ -52,10 +59,8 @@ static void process(Json &init) {
         t::require((route == 1 && url.starts_with("stun:")) ||
                    (route == 2 && url.starts_with("turn:") && url.find("transport=tcp") == url.npos) ||
                    (route == 3 && url.starts_with("turns:")));
-#ifdef AD_TEST_ORIGIN
         if (tls)
             url = tls->url();
-#endif
         [ice addObject:[[RTCIceServer alloc] initWithURLStrings:@[ ns(url) ]
                                                        username:ns(entry.at("username"))
                                                      credential:ns(entry.at("credential"))]];

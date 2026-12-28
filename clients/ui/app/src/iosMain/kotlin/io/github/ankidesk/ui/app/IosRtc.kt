@@ -8,9 +8,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import platform.Foundation.NSData
+import platform.Foundation.NSURLSessionConfiguration
 import platform.Foundation.create
 import platform.UIKit.UIView
 import platform.posix.memcpy
+import io.github.ankidesk.domain.session.EffectiveProxy
 import io.github.ankidesk.domain.session.IceServerConfig
 import io.github.ankidesk.domain.session.SignalingSdpType
 import io.github.ankidesk.webrtc.*
@@ -24,9 +26,37 @@ interface IosMedia {
     fun pick(folder: Boolean, namespace: String, result: (List<String>) -> Unit)
     fun share(namespace: String, ref: String, copy: Boolean): Boolean
     fun paste(namespace: String, result: (List<String>) -> Unit): Boolean
-    fun connect(ice: List<IosIce>, relay: Boolean, events: IosPeerEvents): IosPeer?
+    fun connect(
+        ice: List<IosIce>,
+        relay: Boolean,
+        proxyMode: String,
+        proxyHost: String,
+        proxyPort: Int,
+        proxyUser: String,
+        proxyPass: String,
+        events: IosPeerEvents,
+    ): IosPeer?
     fun readSecret(key: String): String?
     fun saveSecret(key: String, value: String?)
+    fun configureSession(
+        config: NSURLSessionConfiguration,
+        mode: String,
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+    )
+    fun probeTurnTls(
+        host: String,
+        port: Int,
+        mode: String,
+        proxyHost: String,
+        proxyPort: Int,
+        username: String,
+        password: String,
+        timeoutMs: Int,
+        completion: (Boolean, Long, String?) -> Unit,
+    )
 }
 
 interface IosPeer {
@@ -72,15 +102,33 @@ internal fun NSData.array(): ByteArray = ByteArray(length.toInt()).also { dst ->
     if (dst.isNotEmpty()) dst.usePinned { memcpy(it.addressOf(0), bytes, length) }
 }
 
-internal class AppleRtc(private val media: IosMedia) : WebRtcEngine {
-    override fun createPeerConnection(iceServers: List<IceServerConfig>, forceRelay: Boolean): AnkiPeerConnection =
-        ApplePeer(media, iceServers.map { IosIce(it.urls, it.username, it.credential) }, forceRelay)
+internal class AppleRtc(
+    private val media: IosMedia,
+    private val proxyProvider: () -> EffectiveProxy = { EffectiveProxy() },
+) : WebRtcEngine {
+    override fun createPeerConnection(iceServers: List<IceServerConfig>, forceRelay: Boolean): AnkiPeerConnection {
+        val proxy = proxyProvider()
+        val effectiveRelay = forceRelay || proxy.isManualActive
+        return ApplePeer(media, iceServers.map { IosIce(it.urls, it.username, it.credential) }, effectiveRelay, proxy)
+    }
 }
 
-private class ApplePeer(media: IosMedia, ice: List<IosIce>, relay: Boolean) : AnkiPeerConnection, IosPeerEvents {
+private class ApplePeer(media: IosMedia, ice: List<IosIce>, relay: Boolean, proxy: EffectiveProxy) : AnkiPeerConnection, IosPeerEvents {
     private val queue = Channel<PeerEvent>(256)
     override val events = queue.receiveAsFlow()
-    private val peer = checkNotNull(media.connect(ice, relay, this))
+    private val peer =
+        checkNotNull(
+            media.connect(
+                ice = ice,
+                relay = relay,
+                proxyMode = proxy.mode.wire,
+                proxyHost = proxy.host,
+                proxyPort = proxy.port,
+                proxyUser = proxy.username,
+                proxyPass = proxy.password,
+                events = this,
+            ),
+        )
     @kotlin.concurrent.Volatile override var localFingerprint: String? = null
         private set
     @kotlin.concurrent.Volatile override var remoteFingerprint: String? = null

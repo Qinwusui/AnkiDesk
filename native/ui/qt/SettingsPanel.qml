@@ -70,24 +70,29 @@ Rectangle {
         Row {
             x: 24; y: 50; spacing: 6
             Action {
-                objectName: "tabSecurity"; width: 122; height: 32; iconName: "shield"; iconSize: 14
+                objectName: "tabSecurity"; width: 112; height: 32; iconName: "shield"; iconSize: 14
                 label: "安全与访问"; activeTint: win.settingsTab === 0
                 onClicked: win.settingsTab = 0
             }
             Action {
-                objectName: "tabVideo"; width: 122; height: 32; iconName: "activity"; iconSize: 14
+                objectName: "tabVideo"; width: 112; height: 32; iconName: "activity"; iconSize: 14
                 label: "画面与性能"; activeTint: win.settingsTab === 1
                 onClicked: win.settingsTab = 1
             }
             Action {
-                objectName: "tabFiles"; width: 122; height: 32; iconName: "folderOpen"; iconSize: 14
+                objectName: "tabFiles"; width: 112; height: 32; iconName: "folderOpen"; iconSize: 14
                 label: "文件与系统"; activeTint: win.settingsTab === 2
                 onClicked: win.settingsTab = 2
             }
             Action {
-                objectName: "tabAppearance"; width: 92; height: 32; iconName: "palette"; iconSize: 14
+                objectName: "tabAppearance"; width: 80; height: 32; iconName: "palette"; iconSize: 14
                 label: "外观"; activeTint: win.settingsTab === 3
                 onClicked: win.settingsTab = 3
+            }
+            Action {
+                objectName: "tabProxy"; width: 108; height: 32; iconName: "globe"; iconSize: 14
+                label: "网络代理"; activeTint: win.settingsTab === 4
+                onClicked: win.settingsTab = 4
             }
         }
 
@@ -324,6 +329,47 @@ Rectangle {
                         objectName: "themeLight"; width: 82; height: 32; iconName: "sun"; iconSize: 14
                         label: "浅色"; activeTint: !win.darkTheme
                         onClicked: win.setThemeDark(false)
+                    }
+                }
+            }
+        }
+
+        // TAB 4: Network Proxy
+        Item {
+            id: proxyTab
+            x: 24; y: 98; width: parent.width - 48; height: parent.height - 154
+            visible: win.settingsTab === 4
+            readonly property var px: win.snapshot.proxy || ({ mode: "direct", host: "", port: 0, degraded: false })
+            Rectangle {
+                width: parent.width; height: 104; radius: 12; color: win.cInput; border.width: 1; border.color: win.cBorder
+                Column {
+                    x: 16; anchors.verticalCenter: parent.verticalCenter; spacing: 4; width: parent.width - 210
+                    Label {
+                        text: proxyTab.px.mode === "direct" ? "当前模式：直连"
+                              : proxyTab.px.mode === "system" ? "当前模式：跟随系统代理"
+                              : ("当前模式：" + (proxyTab.px.mode === "socks5" ? "SOCKS5 " : "HTTP ") + proxyTab.px.host + ":" + proxyTab.px.port)
+                        font.pixelSize: 13; font.weight: Font.DemiBold; color: win.ink
+                    }
+                    Label {
+                        text: proxyTab.px.degraded
+                              ? "代理不可用，已临时降级为直连。"
+                              : proxyTab.px.mode === "direct"
+                                ? "所有请求与远程媒体直接连接。"
+                                : "HTTP、信令与 WebRTC 媒体/文件均经代理中继。"
+                        font.pixelSize: 11; color: proxyTab.px.degraded ? win.cWarning : win.muted
+                    }
+                }
+                Row {
+                    anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; spacing: 8
+                    Action {
+                        visible: !!proxyTab.px.degraded
+                        width: 82; height: 32; label: "重新测试"
+                        onClicked: if (typeof bridge.proxyRetry === "function") bridge.proxyRetry()
+                    }
+                    Action {
+                        objectName: "openProxyDialogFromSettings"; width: 96; height: 32; filled: true
+                        label: "配置代理"
+                        onClicked: win.proxyDialogOpen = true
                     }
                 }
             }

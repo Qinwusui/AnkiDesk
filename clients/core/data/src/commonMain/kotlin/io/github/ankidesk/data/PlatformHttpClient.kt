@@ -7,13 +7,25 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
+import io.github.ankidesk.domain.session.EffectiveProxy
 
 private const val REQUEST_TIMEOUT_MILLIS = 15_000L
 private const val CONNECT_TIMEOUT_MILLIS = 10_000L
 
-internal expect fun createPlatformHttpEngine(): HttpClientEngine
+internal expect fun createPlatformHttpEngine(proxy: EffectiveProxy = EffectiveProxy()): HttpClientEngine
 
-internal fun createAnkiHttpClient(engine: HttpClientEngine = createPlatformHttpEngine()): HttpClient =
+internal expect suspend fun probeTurnTlsThroughProxy(
+    host: String,
+    port: Int,
+    proxy: EffectiveProxy,
+    timeoutMillis: Long = 5_000L,
+): Result<Long>
+
+internal fun createAnkiHttpClient(
+    engine: HttpClientEngine = createPlatformHttpEngine(),
+    requestTimeoutMs: Long = REQUEST_TIMEOUT_MILLIS,
+    connectTimeoutMs: Long = CONNECT_TIMEOUT_MILLIS,
+): HttpClient =
     HttpClient(engine) {
         install(WebSockets)
         install(ContentNegotiation) {
@@ -25,7 +37,7 @@ internal fun createAnkiHttpClient(engine: HttpClientEngine = createPlatformHttpE
             )
         }
         install(HttpTimeout) {
-            requestTimeoutMillis = REQUEST_TIMEOUT_MILLIS
-            connectTimeoutMillis = CONNECT_TIMEOUT_MILLIS
+            requestTimeoutMillis = requestTimeoutMs
+            connectTimeoutMillis = connectTimeoutMs
         }
     }

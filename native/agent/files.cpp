@@ -1,4 +1,5 @@
 #include "files.hpp"
+#include "proxy_json.hpp"
 #include "../transfer/deadlines.hpp"
 #include "session_signal.hpp"
 #include "frontend.hpp"
@@ -397,6 +398,16 @@ void FileSession::start(wire::View grant) {
     if (a.route == 3)
         init["labTurnCA"] = std::filesystem::absolute("ca.pem").string();
 #endif
+    if (a.route == 3 && !init["ice"].empty()) {
+        const auto &url = init["ice"].front().at("url").get_ref<const std::string &>();
+        if (url.starts_with("turns:")) {
+            const auto q = url.find('?');
+            const std::string target = "https://" + url.substr(6, q == std::string::npos ? std::string::npos : q - 6);
+            auto wp = ui.resolveProxy(target);
+            if (wp.active())
+                init["proxy"] = proxy::toJson(wp);
+        }
+    }
     init["paste"] = a.paste;
     init["mobileSender"] = a.mobileSender;
     init["manifest"] = a.manifest;
@@ -414,7 +425,10 @@ void FileSession::start(wire::View grant) {
     }
     sodium_memzero(key, sizeof key);
     a.child = std::make_unique<Child>(executableDirectory(), ChildKind::transfer);
-    a.child->send(init.dump());
+    std::string wire = init.dump();
+    a.child->send(wire);
+    proxy::wipeString(wire);
+    proxy::wipeJsonPassword(init);
     sodium_memzero(init["key"].get_ref<std::string &>().data(), 64);
     if (!a.sender)
         sodium_memzero(init["receiptKey"].get_ref<std::string &>().data(), 64);
@@ -507,6 +521,8 @@ void FileSession::command(const Json &msg) {
         if (msg.value("forceTls", false))
             task->route = 3;
 #endif
+        if (ui.proxyActive())
+            task->route = 3;
         request();
         return;
     }

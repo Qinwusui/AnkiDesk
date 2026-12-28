@@ -43,6 +43,7 @@ struct State {
     std::atomic<login::Status> loginStatus{login::Status::unavailable};
     std::atomic<login::Request> loginRequest{login::Request::idle};
     std::atomic_bool upgradeAllowed{false};
+    std::atomic_bool proxyReload{false};
 };
 #if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
 bool registeredLoginLaunch();

@@ -1,5 +1,6 @@
 #pragma once
 #include "signal.hpp"
+#include "proxy.hpp"
 #include <chrono>
 #include <curl/curl.h>
 #include <memory>
@@ -16,8 +17,14 @@ struct Failure : std::runtime_error {
 struct Denied : Failure {
     using Failure::Failure;
 };
+struct ProxyFailure : Failure {
+    std::string reason;
+    ProxyFailure(std::string reasonCode, const std::string &msg)
+        : Failure(msg), reason(std::move(reasonCode)) {}
+};
 struct Endpoint {
     std::string origin, ca;
+    std::shared_ptr<proxy::Runtime> proxy;
 };
 using Handle = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
 void revokeDevice(const Endpoint &, const std::string &bearer, const std::string &id);

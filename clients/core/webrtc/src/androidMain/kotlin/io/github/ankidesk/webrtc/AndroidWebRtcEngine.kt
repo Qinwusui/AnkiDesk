@@ -27,6 +27,7 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
+import io.github.ankidesk.domain.session.EffectiveProxy
 import io.github.ankidesk.domain.session.IceServerConfig
 import io.github.ankidesk.domain.session.SignalingSdpType
 import java.nio.ByteBuffer
@@ -52,7 +53,10 @@ object AndroidScreenCaptureBridge {
     var provider: AndroidScreenTrackProvider? = null
 }
 
-class AndroidWebRtcEngine(context: Context) : WebRtcEngine {
+class AndroidWebRtcEngine(
+    context: Context,
+    private val proxyProvider: () -> EffectiveProxy = { EffectiveProxy() },
+) : WebRtcEngine {
     internal val eglBase: EglBase by lazy { EglBase.create() }
     private val factory: PeerConnectionFactory by lazy {
         PeerConnectionFactory.initialize(
@@ -65,10 +69,13 @@ class AndroidWebRtcEngine(context: Context) : WebRtcEngine {
             .createPeerConnectionFactory()
     }
 
-    override fun createPeerConnection(iceServers: List<IceServerConfig>, forceRelay: Boolean): AnkiPeerConnection =
-        createWithTurnTls(iceServers, forceRelay) { endpoints ->
-            AndroidPeerConnection(factory, eglBase.eglBaseContext, endpoints, forceRelay)
+    override fun createPeerConnection(iceServers: List<IceServerConfig>, forceRelay: Boolean): AnkiPeerConnection {
+        val proxy = proxyProvider()
+        val effectiveRelay = forceRelay || proxy.isManualActive
+        return createWithTurnTls(iceServers, effectiveRelay, proxy) { endpoints ->
+            AndroidPeerConnection(factory, eglBase.eglBaseContext, endpoints, effectiveRelay)
         }
+    }
 
     override fun dispose() {
         runCatching { factory.dispose() }

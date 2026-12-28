@@ -17,7 +17,7 @@ static void check(CURLcode code) {
 template <class T> static void set(CURL *c, CURLoption opt, T value) {
     check(curl_easy_setopt(c, opt, value));
 }
-static Handle open_url(const Endpoint &ep, const std::string &url) {
+static Handle open_url(const Endpoint &ep, const std::string &url, bool useProxy, proxy::WireProxy &usedOut) {
     Handle h(curl_easy_init(), curl_easy_cleanup);
     if (!h)
         throw Failure("curl init");
@@ -31,7 +31,8 @@ static Handle open_url(const Endpoint &ep, const std::string &url) {
     set(c, CURLOPT_SSL_VERIFYPEER, 1L);
     set(c, CURLOPT_SSL_VERIFYHOST, 2L);
     set(c, CURLOPT_SSLVERSION, long(CURL_SSLVERSION_TLSv1_2));
-    set(c, CURLOPT_PROXY, "");
+    usedOut = (useProxy && ep.proxy) ? ep.proxy->resolve(url) : proxy::WireProxy{};
+    check(proxy::applyCurlProxy(c, usedOut));
     if (!ep.ca.empty()) {
         set(c, CURLOPT_CAINFO, ep.ca.c_str());
 #if defined(_WIN32) && defined(AD_TEST_ORIGIN)
@@ -54,8 +55,10 @@ static size_t append(char *p, size_t size, size_t count, void *dest) noexcept {
     }
 }
 static std::string request(const Endpoint &ep, const char *path, const std::string *body,
-                           const std::string &bearer, const char *method = nullptr) {
-    auto h = open_url(ep, ep.origin + path);
+                           const std::string &bearer, const char *method = nullptr, bool allowProxyFallback = true) {
+    const std::string url = ep.origin + path;
+    proxy::WireProxy used;
+    auto h = open_url(ep, url, allowProxyFallback, used);
     std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
     auto add = [&](const std::string &line) {
         auto *updated = curl_slist_append(headers.get(), line.c_str());
@@ -77,7 +80,7 @@ static std::string request(const Endpoint &ep, const char *path, const std::stri
         set(c, CURLOPT_POSTFIELDS, body->data());
         set(c, CURLOPT_POSTFIELDSIZE, long(body->size()));
     } else {
-        set(c, CURLOPT_TIMEOUT_MS, 2500L);
+        set(c, CURLOPT_TIMEOUT_MS, used.active() ? 4500L : 2500L);
     }
     if (method) {
         std::string_view m(method);
@@ -87,9 +90,18 @@ static std::string request(const Endpoint &ep, const char *path, const std::stri
     }
     set(c, CURLOPT_WRITEFUNCTION, &append);
     set(c, CURLOPT_WRITEDATA, &result);
-    check(curl_easy_perform(c));
-    long status = 0;
-    check(curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status));
+    CURLcode rc = curl_easy_perform(c);
+    long status = 0, connectCode = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_getinfo(c, CURLINFO_HTTP_CONNECTCODE, &connectCode);
+    if (used.active() && allowProxyFallback && ep.proxy) {
+        std::string proxyErr = proxy::classifyCurlProxyError(rc, connectCode, status, used);
+        if (!proxyErr.empty()) {
+            ep.proxy->degrade(proxyErr);
+            return request(ep, path, body, bearer, method, false);
+        }
+    }
+    check(rc);
     if (body && bearer.empty() && status >= 400 && status < 500) {
         curl_off_t retry = 0;
         if (status == 429)
@@ -126,17 +138,37 @@ std::string setAllowCodeConnect(const Endpoint &ep, const std::string &bearer, c
 std::string getDevices(const Endpoint &ep, const std::string &bearer) {
     return request(ep, "/v1/devices", nullptr, bearer);
 }
-Socket::Socket(const Endpoint &ep) : curl(open_url(ep, "wss" + ep.origin.substr(5) + "/v1/signal")) {
+static Handle connectSocket(const Endpoint &ep, const std::string &url,
+                            std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> &headers,
+                            curl_socket_t &fd, bool allowProxyFallback) {
+    proxy::WireProxy used;
+    Handle curl = open_url(ep, url, allowProxyFallback, used);
     auto c = curl.get();
     headers.reset(curl_slist_append(nullptr, "X-AnkiDesk-Transfer-Slots: 5"));
     if (!headers)
         throw Failure("unable to allocate signaling headers");
     set(c, CURLOPT_HTTPHEADER, headers.get());
     set(c, CURLOPT_CONNECT_ONLY, 2L);
-    check(curl_easy_perform(c));
+    CURLcode rc = curl_easy_perform(c);
+    long status = 0, connectCode = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_getinfo(c, CURLINFO_HTTP_CONNECTCODE, &connectCode);
+    if (used.active() && allowProxyFallback && ep.proxy) {
+        std::string proxyErr = proxy::classifyCurlProxyError(rc, connectCode, status, used);
+        if (!proxyErr.empty()) {
+            ep.proxy->degrade(proxyErr);
+            return connectSocket(ep, url, headers, fd, false);
+        }
+    }
+    check(rc);
     check(curl_easy_getinfo(c, CURLINFO_ACTIVESOCKET, &fd));
     if (fd == CURL_SOCKET_BAD)
         throw Failure("socket unavailable");
+    return curl;
+}
+Socket::Socket(const Endpoint &ep) : curl(nullptr, curl_easy_cleanup) {
+    const std::string wsUrl = "wss" + ep.origin.substr(5) + "/v1/signal";
+    curl = connectSocket(ep, wsUrl, headers, fd, true);
 }
 bool Socket::wait(bool writing, Clock::time_point until) {
     auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();

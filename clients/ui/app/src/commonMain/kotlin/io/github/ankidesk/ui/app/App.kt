@@ -2,10 +2,14 @@ package io.github.ankidesk.ui.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -28,6 +32,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import io.github.ankidesk.domain.auth.SessionState
 import io.github.ankidesk.domain.session.ConnectionPasswordKind
+import io.github.ankidesk.domain.session.ProxyMode
 import io.github.ankidesk.domain.session.RemoteMouseButton
 import io.github.ankidesk.domain.session.RemoteSessionPhase
 import io.github.ankidesk.domain.session.RemoteSessionState
@@ -84,6 +89,18 @@ fun App(
     val filePanel = rememberFilePanel(fileCenter.takeIf { session is SessionState.SignedIn })
     val controllerExchange by graph.controllerExchange.collectAsState()
     val hostExchange by graph.hostExchange.collectAsState()
+    val proxyState by graph.proxyState.collectAsState()
+    var proxyDialogOpen by remember(graph) { mutableStateOf(false) }
+    val proxySummary =
+        when {
+            proxyState.degraded ->
+                if (isZh) "代理不可用，已临时降级直连" else "Proxy unavailable (using direct fallback)"
+            proxyState.saved.mode == ProxyMode.Direct ->
+                if (isZh) "直连" else "Direct"
+            proxyState.saved.mode == ProxyMode.System ->
+                if (isZh) "跟随系统代理" else "System proxy"
+            else -> "${proxyState.saved.mode.name.uppercase()} ${proxyState.saved.host}:${proxyState.saved.port}"
+        }
     val scope = rememberCoroutineScope()
     val deviceConnections = rememberDeviceConnections(graph, session as? SessionState.SignedIn)
 
@@ -121,19 +138,33 @@ fun App(
                     }
 
                     session is SessionState.SignedOut -> {
-                        AuthDestination(graph, null, isZh, toggleLanguage, darkTheme, toggleTheme, scope)
+                        AuthDestination(
+                            graph = graph,
+                            pendingEmail = null,
+                            isZh = isZh,
+                            onToggleLanguage = toggleLanguage,
+                            darkTheme = darkTheme,
+                            onToggleTheme = toggleTheme,
+                            scope = scope,
+                            proxyActive = proxyState.saved.mode != ProxyMode.Direct,
+                            proxyDegraded = proxyState.degraded,
+                            onOpenProxySettings = { proxyDialogOpen = true },
+                        )
                     }
 
                     session is SessionState.VerificationPending -> {
                         val pending = session as SessionState.VerificationPending
                         AuthDestination(
-                            graph,
-                            pending.email,
-                            isZh,
-                            toggleLanguage,
-                            darkTheme,
-                            toggleTheme,
-                            scope,
+                            graph = graph,
+                            pendingEmail = pending.email,
+                            isZh = isZh,
+                            onToggleLanguage = toggleLanguage,
+                            darkTheme = darkTheme,
+                            onToggleTheme = toggleTheme,
+                            scope = scope,
+                            proxyActive = proxyState.saved.mode != ProxyMode.Direct,
+                            proxyDegraded = proxyState.degraded,
+                            onOpenProxySettings = { proxyDialogOpen = true },
                         )
                     }
 
@@ -168,9 +199,52 @@ fun App(
                                 displayScaleMode = it
                                 graph.clientPreferences.displayScaleMode = it
                             },
+                            proxySummary = proxySummary,
+                            proxyDegraded = proxyState.degraded,
+                            onOpenProxySettings = { proxyDialogOpen = true },
+                            onRetryProxy = { scope.launch { graph.retryProxy() } },
                             scope = scope,
                         )
                     }
+                }
+                if (proxyState.degraded && !proxyDialogOpen && !(renderRemoteSession && remoteSession.phase != RemoteSessionPhase.Idle)) {
+                    AnkiCard(
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AnkiText(
+                                if (isZh) "代理不可用，已临时降级直连" else "Proxy unavailable · direct fallback",
+                                modifier = Modifier.weight(1f),
+                                color = AnkiTheme.colors.danger,
+                            )
+                            AnkiButton(
+                                if (isZh) "重试" else "Retry",
+                                { scope.launch { graph.retryProxy() } },
+                                variant = AnkiButtonVariant.Secondary,
+                            )
+                            AnkiButton(
+                                if (isZh) "设置" else "Settings",
+                                { proxyDialogOpen = true },
+                                variant = AnkiButtonVariant.Secondary,
+                            )
+                        }
+                    }
+                }
+                if (proxyDialogOpen) {
+                    ProxySettingsDialog(
+                        graph = graph,
+                        isZh = isZh,
+                        onDismiss = { proxyDialogOpen = false },
+                    )
                 }
                 if (filePanel != null) {
                     key(filePanel) {
@@ -276,6 +350,9 @@ private fun AuthDestination(
     darkTheme: Boolean,
     onToggleTheme: () -> Unit,
     scope: CoroutineScope,
+    proxyActive: Boolean,
+    proxyDegraded: Boolean,
+    onOpenProxySettings: () -> Unit,
 ) {
     val store =
         remember(graph, pendingEmail) {
@@ -289,7 +366,16 @@ private fun AuthDestination(
             )
         }
     DisposableEffect(store) { onDispose { store.close() } }
-    AuthScreen(store, isZh, onToggleLanguage, darkTheme, onToggleTheme)
+    AuthScreen(
+        store = store,
+        isZh = isZh,
+        onToggleLanguage = onToggleLanguage,
+        darkTheme = darkTheme,
+        onToggleTheme = onToggleTheme,
+        proxyActive = proxyActive,
+        proxyDegraded = proxyDegraded,
+        onOpenProxySettings = onOpenProxySettings,
+    )
 }
 
 @Composable
@@ -311,6 +397,10 @@ private fun DevicesDestination(
     onOrientationLockChanged: (String) -> Unit,
     displayScaleMode: String,
     onDisplayScaleModeChanged: (String) -> Unit,
+    proxySummary: String,
+    proxyDegraded: Boolean,
+    onOpenProxySettings: () -> Unit,
+    onRetryProxy: () -> Unit,
     scope: CoroutineScope,
 ) {
     val store =
@@ -365,6 +455,10 @@ private fun DevicesDestination(
         onOrientationLockChanged = onOrientationLockChanged,
         displayScaleMode = displayScaleMode,
         onDisplayScaleModeChanged = onDisplayScaleModeChanged,
+        proxySummary = proxySummary,
+        proxyDegraded = proxyDegraded,
+        onOpenProxySettings = onOpenProxySettings,
+        onRetryProxy = onRetryProxy,
     )
 }
 

@@ -27,8 +27,167 @@ Frontend::~Frontend() {
     state.windowRequests.stop();
     if (worker.joinable())
         worker.join();
+    if (proxyWorker.joinable())
+        proxyWorker.join();
     clearCommandsLocked();
     sodium_memzero(token.data(), token.size());
+}
+bool Frontend::proxyActive() const {
+    return endpoint.proxy && endpoint.proxy->resolve("https://turn.cloudflare.com:443").active();
+}
+proxy::WireProxy Frontend::resolveProxy(std::string_view targetUrl) const {
+    if (!endpoint.proxy)
+        return {};
+    return endpoint.proxy->resolve(targetUrl);
+}
+static std::string proxyDraftKey(const proxy::Config &cfg, bool keepSaved) {
+    std::string passTag = "NONE";
+    if (!cfg.password.empty()) {
+        unsigned char digest[32];
+        char hex[65];
+        crypto_generichash(digest, sizeof(digest), reinterpret_cast<const unsigned char *>(cfg.password.data()),
+                           cfg.password.size(), nullptr, 0);
+        sodium_bin2hex(hex, sizeof(hex), digest, sizeof(digest));
+        passTag = hex;
+    } else if (keepSaved) {
+        passTag = "KEEP";
+    }
+    return std::string(proxy::modeName(cfg.mode)) + "|" + cfg.host + "|" + std::to_string(cfg.port) + "|" +
+           cfg.username + "|" + passTag;
+}
+nlohmann::json Frontend::proxySnapshotLocked() const {
+    Json p;
+    if (endpoint.proxy) {
+        auto s = endpoint.proxy->snapshot();
+        p = {{"mode", proxy::modeName(s.mode)},
+             {"host", s.host},
+             {"port", s.port},
+             {"username", s.username},
+             {"hasPassword", s.hasPassword},
+             {"activeMode", proxy::modeName(s.activeMode)},
+             {"degraded", s.degraded},
+             {"degradedReason", s.degradedReason}};
+    } else {
+        p = {{"mode", "direct"},       {"host", ""},           {"port", 0},
+             {"username", ""},         {"hasPassword", false}, {"activeMode", "direct"},
+             {"degraded", false},      {"degradedReason", ""}};
+    }
+    p["testing"] = proxyTesting;
+    p["testSeq"] = proxyTestSeq;
+    p["saveNotice"] = proxySaveNotice;
+    p["testResult"] = {{"controlOk", proxyTestResult.controlOk},
+                       {"controlMs", proxyTestResult.controlMs},
+                       {"controlError", proxyTestResult.controlError},
+                       {"relayOk", proxyTestResult.relayOk},
+                       {"relayMs", proxyTestResult.relayMs},
+                       {"relayError", proxyTestResult.relayError}};
+    return p;
+}
+void Frontend::runProxyTest(proxy::Config draft, bool keepSaved, std::string key, bool isRetry) {
+    if (!endpoint.proxy)
+        return;
+    {
+        std::lock_guard lock(guard);
+        if (proxyTesting)
+            return;
+        if (proxyWorker.joinable())
+            proxyWorker.join();
+        proxyTesting = true;
+        proxySaveNotice.clear();
+        dirty = true;
+    }
+    if (keepSaved && draft.password.empty() && draft.manual()) {
+        auto cur = endpoint.proxy->config();
+        if (cur.hasPassword && !cur.password.empty()) {
+            draft.password = cur.password;
+            draft.hasPassword = true;
+        }
+    }
+    proxyWorker = std::thread([this, ep = endpoint, cfg = std::move(draft), key = std::move(key), isRetry]() mutable {
+        auto res = proxy::testProxy(ep, cfg);
+        proxy::wipeString(cfg.password);
+        std::lock_guard lock(guard);
+        proxyTesting = false;
+        proxyTestResult = res;
+        proxyTestKey = isRetry ? "" : key;
+        ++proxyTestSeq;
+        if (isRetry && res.controlOk && ep.proxy) {
+            ep.proxy->recover();
+            const auto ph = state.phase.load();
+            if (ph == Phase::online || ph == Phase::retrying)
+                state.proxyReload = true;
+        }
+        dirty = true;
+    });
+}
+void Frontend::handleProxyCommand(const Json &obj) {
+    if (!endpoint.proxy)
+        return;
+    const auto op = obj.at("op").get<std::string>();
+    if (op == "proxy-retry") {
+        auto cur = endpoint.proxy->config();
+        if (cur.mode != proxy::Mode::Direct)
+            runProxyTest(std::move(cur), false, "", true);
+        return;
+    }
+    const auto modeStr = obj.value("mode", "direct");
+    if (!proxy::isValidModeName(modeStr))
+        return;
+    proxy::Config draft;
+    draft.mode = proxy::parseMode(modeStr);
+    const bool keepSaved = obj.value("keepSavedPassword", false);
+    if (draft.manual()) {
+        draft.host = obj.value("host", "");
+        const int port = obj.value("port", 0);
+        draft.username = obj.value("username", "");
+        draft.password = obj.value("password", "");
+        if (!proxy::validHostChars(draft.host) || port <= 0 || port > 65535 ||
+            !proxy::validCredChars(draft.username) || !proxy::validCredChars(draft.password)) {
+            proxy::wipeString(draft.password);
+            std::lock_guard lock(guard);
+            proxySaveNotice = "invalid";
+            dirty = true;
+            return;
+        }
+        draft.port = uint16_t(port);
+        draft.hasPassword = !draft.password.empty() || (keepSaved && endpoint.proxy->config().hasPassword);
+    }
+    const std::string key = proxyDraftKey(draft, keepSaved);
+    if (op == "proxy-test") {
+        runProxyTest(std::move(draft), keepSaved, key, false);
+        return;
+    }
+    if (op == "proxy-save") {
+        {
+            std::lock_guard lock(guard);
+            if (draft.manual() && (!proxyTestResult.controlOk || proxyTestKey != key)) {
+                proxySaveNotice = "test-required";
+                dirty = true;
+                proxy::wipeString(draft.password);
+                return;
+            }
+        }
+        proxy::Config saved;
+        if (!proxy::saveConfig(endpoint.proxy->profileDir(), draft, keepSaved, &saved)) {
+            std::lock_guard lock(guard);
+            proxySaveNotice = "save-failed";
+            dirty = true;
+            proxy::wipeString(draft.password);
+            return;
+        }
+        proxy::wipeString(draft.password);
+        endpoint.proxy->update(std::move(saved), true);
+        {
+            std::lock_guard lock(guard);
+            proxySaveNotice = "saved";
+            proxyTestKey.clear();
+            dirty = true;
+        }
+        const auto ph = state.phase.load();
+        if (ph == Phase::online || ph == Phase::retrying)
+            state.proxyReload = true;
+        invalidate();
+    }
 }
 std::unique_ptr<SignIn> Frontend::takeSignIn() {
     std::lock_guard lock(guard);
@@ -604,6 +763,10 @@ std::string Frontend::snapshot(unsigned serial) {
     Json result{
         {"v", 1}, {"op", "snapshot"}, {"serial", serial}, {"devices", Json::array()}, {"status", "offline"}};
     result["interactive"] = state.interactive;
+    {
+        std::lock_guard lock(guard);
+        result["proxy"] = proxySnapshotLocked();
+    }
 #ifdef AD_TEST_ORIGIN
     // Only the isolated test harness needs to validate its endpoint.
     result["origin"] = endpoint.origin;
@@ -1021,13 +1184,18 @@ void Frontend::run() {
                     struct ClearAccess {
                         Json &obj;
                         ~ClearAccess() {
-                            for (const auto *name : {"accessValue", "secret"})
+                            for (const auto *name : {"accessValue", "secret", "password"})
                                 if (obj.is_object() && obj.contains(name) && obj[name].is_string()) {
                                     auto &v = obj[name].get_ref<std::string &>();
                                     sodium_memzero(v.data(), v.size());
                                 }
                         }
                     } clear{obj};
+                    if (op == "proxy-test" || op == "proxy-save" || op == "proxy-retry") {
+                        if (state.interactive)
+                            handleProxyCommand(obj);
+                        continue;
+                    }
                     if (obj.contains("accessValue") &&
                         (op != "view" && op != "request-takeover" && op != "set-access"))
                         continue;

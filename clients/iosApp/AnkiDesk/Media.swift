@@ -1,8 +1,241 @@
 import AnkiDeskApp
-import Security
-import WebRTC
+import Darwin
 import Network
+import Security
 import UniformTypeIdentifiers
+import WebRTC
+
+private func buildProxyConfiguration(mode: String, host: String, port: Int, username: String, password: String) -> ProxyConfiguration? {
+    guard mode == "http" || mode == "socks5", !host.isEmpty, let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)), port >= 1 && port <= 65535 else {
+        return nil
+    }
+    let endpoint = NWEndpoint.hostPort(host: .init(host), port: nwPort)
+    let proxy: ProxyConfiguration
+    if mode == "socks5" {
+        proxy = ProxyConfiguration(socksv5Proxy: endpoint)
+    } else {
+        proxy = ProxyConfiguration(httpCONNECTProxy: endpoint)
+    }
+    if !username.isEmpty || !password.isEmpty {
+        proxy.applyCredential(username: username, password: password)
+    }
+    return proxy
+}
+
+private func parseTurnTlsOrigin(_ url: String) -> (String, UInt16)? {
+    guard url.hasPrefix("turns:"), url.hasSuffix("?transport=tcp") else { return nil }
+    let inner = url.dropFirst("turns:".count).dropLast("?transport=tcp".count)
+    guard let colon = inner.lastIndex(of: ":") else { return nil }
+    let host = String(inner[..<colon])
+    guard !host.isEmpty, let port = UInt16(inner[inner.index(after: colon)...]), port > 0 else { return nil }
+    return (host, port)
+}
+
+final class TurnTlsBridge {
+    private let listenFd: Int32
+    private let queue = DispatchQueue(label: "AnkiDesk.TurnTlsBridge", attributes: .concurrent)
+    private let lock = NSLock()
+    private var closed = false
+    private var connections = [NWConnection]()
+    private var sockets = Set<Int32>()
+    let localPort: UInt16
+    private let targetHost: String
+    private let targetPort: UInt16
+    private let proxyConfig: ProxyConfiguration?
+    private let directOnly: Bool
+
+    init?(host: String, port: UInt16, mode: String, proxyHost: String, proxyPort: Int, username: String, password: String) {
+        self.targetHost = host
+        self.targetPort = port
+        self.directOnly = mode == "direct"
+        self.proxyConfig = buildProxyConfiguration(mode: mode, host: proxyHost, port: proxyPort, username: username, password: password)
+
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, Darwin.listen(fd, 4) == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(fd, $0, &len)
+            }
+        }
+        self.listenFd = fd
+        self.localPort = UInt16(bigEndian: addr.sin_port)
+        queue.async { [weak self] in self?.acceptLoop() }
+    }
+
+    private func acceptLoop() {
+        while true {
+            let cli = Darwin.accept(listenFd, nil, nil)
+            if cli < 0 { break }
+            let allowed = lock.withLock { () -> Bool in
+                guard !closed, sockets.count < 4 else { return false }
+                sockets.insert(cli)
+                return true
+            }
+            if !allowed {
+                Darwin.close(cli)
+                continue
+            }
+            queue.async { [weak self] in self?.serve(clientFd: cli) }
+        }
+    }
+
+    private func serve(clientFd: Int32) {
+        var header = [UInt8](repeating: 0, count: 20)
+        var got = 0
+        while got < 20 {
+            let n = header.withUnsafeMutableBytes { buf in
+                Darwin.recv(clientFd, buf.baseAddress!.advanced(by: got), 20 - got, 0)
+            }
+            if n <= 0 {
+                closeSocket(clientFd)
+                return
+            }
+            got += n
+        }
+        // Only a TURN Allocate request with magic cookie 0x2112a442 may open the tunnel.
+        guard header[0] == 0x00, header[1] == 0x03, (header[3] & 3) == 0,
+              header[4] == 0x21, header[5] == 0x12, header[6] == 0xa4, header[7] == 0x42 else {
+            closeSocket(clientFd)
+            return
+        }
+        let tlsOpts = NWProtocolTLS.Options()
+        sec_protocol_options_set_tls_server_name(tlsOpts.securityProtocolOptions, targetHost)
+        sec_protocol_options_add_tls_application_protocol(tlsOpts.securityProtocolOptions, "stun.turn")
+        let tcpOpts = NWProtocolTCP.Options()
+        tcpOpts.noDelay = true
+        tcpOpts.connectionTimeout = 7
+        let params = NWParameters(tls: tlsOpts, tcp: tcpOpts)
+        if let proxyConfig {
+            let ctx = NWParameters.PrivacyContext(description: "AnkiDeskTurnProxy")
+            ctx.proxyConfigurations = [proxyConfig]
+            params.setPrivacyContext(ctx)
+        } else if directOnly {
+            let ctx = NWParameters.PrivacyContext(description: "AnkiDeskTurnDirect")
+            ctx.proxyConfigurations = []
+            params.setPrivacyContext(ctx)
+        }
+        guard let nwPort = NWEndpoint.Port(rawValue: targetPort) else {
+            closeSocket(clientFd)
+            return
+        }
+        let conn = NWConnection(host: .init(targetHost), port: nwPort, using: params)
+        let active = lock.withLock { () -> Bool in
+            if closed { return false }
+            connections.append(conn)
+            return true
+        }
+        guard active else {
+            closeSocket(clientFd)
+            return
+        }
+        conn.stateUpdateHandler = { [weak self] st in
+            switch st {
+            case .ready:
+                conn.send(content: Data(header), completion: .contentProcessed { err in
+                    if err != nil {
+                        conn.cancel()
+                        self?.closeSocket(clientFd)
+                        return
+                    }
+                    self?.pumpClientToRemote(fd: clientFd, conn: conn)
+                    self?.pumpRemoteToClient(fd: clientFd, conn: conn)
+                })
+            case .failed, .cancelled:
+                self?.closeSocket(clientFd)
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+    }
+
+    private func pumpClientToRemote(fd: Int32, conn: NWConnection) {
+        queue.async { [weak self] in
+            var buf = [UInt8](repeating: 0, count: 16384)
+            while let self, !self.isClosed {
+                let n = Darwin.recv(fd, &buf, buf.count, 0)
+                if n <= 0 { break }
+                let data = Data(buf.prefix(n))
+                let sem = DispatchSemaphore(value: 0)
+                var failed = false
+                conn.send(content: data, completion: .contentProcessed { err in
+                    failed = err != nil
+                    sem.signal()
+                })
+                sem.wait()
+                if failed { break }
+            }
+            conn.cancel()
+            self?.closeSocket(fd)
+        }
+    }
+
+    private func pumpRemoteToClient(fd: Int32, conn: NWConnection) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, isComplete, error in
+            guard let self, !self.isClosed else { return }
+            if let data, !data.isEmpty {
+                var off = 0
+                let bytes = [UInt8](data)
+                while off < bytes.count {
+                    let n = bytes.withUnsafeBytes { raw in
+                        Darwin.send(fd, raw.baseAddress!.advanced(by: off), bytes.count - off, 0)
+                    }
+                    if n <= 0 {
+                        conn.cancel()
+                        self.closeSocket(fd)
+                        return
+                    }
+                    off += n
+                }
+            }
+            if isComplete || error != nil {
+                conn.cancel()
+                self.closeSocket(fd)
+                return
+            }
+            self.pumpRemoteToClient(fd: fd, conn: conn)
+        }
+    }
+
+    private var isClosed: Bool { lock.withLock { closed } }
+
+    private func closeSocket(_ fd: Int32) {
+        let removed = lock.withLock { sockets.remove(fd) != nil }
+        if removed { Darwin.close(fd) }
+    }
+
+    func close() {
+        let (conns, fds) = lock.withLock { () -> ([NWConnection], [Int32]) in
+            closed = true
+            let c = connections
+            let s = Array(sockets)
+            connections.removeAll()
+            sockets.removeAll()
+            return (c, s)
+        }
+        Darwin.shutdown(listenFd, SHUT_RDWR)
+        Darwin.close(listenFd)
+        conns.forEach { $0.cancel() }
+        fds.forEach { Darwin.close($0) }
+    }
+}
 
 final class AppleMedia: NSObject, IosMedia {
     private let monitor = NWPathMonitor()
@@ -21,13 +254,115 @@ final class AppleMedia: NSObject, IosMedia {
                                         decoderFactory: RTCDefaultVideoDecoderFactory())
     }()
 
-    func connect(ice: [IosIce], relay: Bool, events: IosPeerEvents) -> IosPeer? {
+    func configureSession(config: URLSessionConfiguration, mode: String, host: String, port: Int32, username: String, password: String) {
+        if mode == "direct" {
+            config.proxyConfigurations = []
+            config.connectionProxyDictionary = [:]
+        } else if let proxy = buildProxyConfiguration(mode: mode, host: host, port: Int(port), username: username, password: password) {
+            config.proxyConfigurations = [proxy]
+        }
+    }
+
+    func probeTurnTls(
+        host: String,
+        port: Int32,
+        mode: String,
+        proxyHost: String,
+        proxyPort: Int32,
+        username: String,
+        password: String,
+        timeoutMs: Int32,
+        completion: @escaping (KotlinBoolean, KotlinLong, String?) -> Void
+    ) {
+        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)), port >= 1 && port <= 65535 else {
+            completion(KotlinBoolean(bool: false), KotlinLong(value: 0), "invalid-proxy")
+            return
+        }
+        let tlsOpts = NWProtocolTLS.Options()
+        sec_protocol_options_set_tls_server_name(tlsOpts.securityProtocolOptions, host)
+        sec_protocol_options_add_tls_application_protocol(tlsOpts.securityProtocolOptions, "stun.turn")
+        let params = NWParameters(tls: tlsOpts, tcp: NWProtocolTCP.Options())
+        if let proxy = buildProxyConfiguration(mode: mode, host: proxyHost, port: Int(proxyPort), username: username, password: password) {
+            let ctx = NWParameters.PrivacyContext(description: "AnkiDeskProbeProxy")
+            ctx.proxyConfigurations = [proxy]
+            params.setPrivacyContext(ctx)
+        } else if mode == "direct" {
+            let ctx = NWParameters.PrivacyContext(description: "AnkiDeskProbeDirect")
+            ctx.proxyConfigurations = []
+            params.setPrivacyContext(ctx)
+        }
+        let q = DispatchQueue(label: "AnkiDesk.ProxyProbe")
+        let conn = NWConnection(host: .init(host), port: nwPort, using: params)
+        let started = DispatchTime.now().uptimeNanoseconds
+        let finishLock = NSLock()
+        var finished = false
+        let finish: (Bool, String?) -> Void = { ok, err in
+            let first = finishLock.withLock { () -> Bool in
+                if finished { return false }
+                finished = true
+                return true
+            }
+            guard first else { return }
+            let elapsed = Int64((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+            conn.cancel()
+            DispatchQueue.main.async {
+                completion(KotlinBoolean(bool: ok), KotlinLong(value: max(0, elapsed)), err)
+            }
+        }
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                finish(true, nil)
+            case .failed:
+                finish(false, "relay-unreachable")
+            default:
+                break
+            }
+        }
+        conn.start(queue: q)
+        q.asyncAfter(deadline: .now() + .milliseconds(Int(max(500, timeoutMs)))) {
+            finish(false, "relay-timeout")
+        }
+    }
+
+    func connect(
+        ice: [IosIce],
+        relay: Bool,
+        proxyMode: String,
+        proxyHost: String,
+        proxyPort: Int32,
+        proxyUser: String,
+        proxyPass: String,
+        events: IosPeerEvents
+    ) -> IosPeer? {
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.bundlePolicy = .maxBundle
-        config.iceTransportPolicy = relay ? .relay : .all
-        config.iceServers = ice.map { RTCIceServer(urlStrings: $0.urls, username: $0.user, credential: $0.credential) }
-        let peer = Peer(factory: Self.factory, config: config, events: events)
+        var bridge: TurnTlsBridge?
+        let useProxyBridge = proxyMode != "direct"
+        if useProxyBridge,
+           let candidate = ice.compactMap({ srv in srv.urls.first(where: { $0.hasPrefix("turns:") }).map { (srv, $0) } }).first,
+           let origin = parseTurnTlsOrigin(candidate.1),
+           let created = TurnTlsBridge(
+               host: origin.0,
+               port: origin.1,
+               mode: proxyMode,
+               proxyHost: proxyHost,
+               proxyPort: Int(proxyPort),
+               username: proxyUser,
+               password: proxyPass
+           ) {
+            bridge = created
+            config.iceTransportPolicy = .relay
+            config.iceServers = [RTCIceServer(urlStrings: ["turn:127.0.0.1:\(created.localPort)?transport=tcp"], username: candidate.0.user, credential: candidate.0.credential)]
+        } else {
+            config.iceTransportPolicy = relay ? .relay : .all
+            config.iceServers = ice.map { RTCIceServer(urlStrings: $0.urls, username: $0.user, credential: $0.credential) }
+        }
+        guard let peer = Peer(factory: Self.factory, config: config, events: events, bridge: bridge) else {
+            bridge?.close()
+            return nil
+        }
         #if ANKIDESK_LOOPBACK && targetEnvironment(simulator)
         testPeer = peer
         #endif
@@ -68,11 +403,13 @@ final class Peer: NSObject, IosPeer, RTCPeerConnectionDelegate {
     private var tracks = [String: Video]()
     private var closed = false
     private let relay: Bool
+    private let bridge: TurnTlsBridge?
 
-    init?(factory: RTCPeerConnectionFactory, config: RTCConfiguration, events: IosPeerEvents) {
+    init?(factory: RTCPeerConnectionFactory, config: RTCConfiguration, events: IosPeerEvents, bridge: TurnTlsBridge? = nil) {
         guard let connection = factory.peerConnection(with: config, constraints: constraints, delegate: nil) else { return nil }
         pc = connection
         self.events = events
+        self.bridge = bridge
         relay = config.iceTransportPolicy == .relay
         super.init()
         pc.delegate = self
@@ -145,6 +482,7 @@ final class Peer: NSObject, IosPeer, RTCPeerConnectionDelegate {
         channels.forEach { $0.close() }
         videos.forEach { $0.releaseTrack() }
         pc.close()
+        bridge?.close()
     }
 
     private func attach(_ transceiver: RTCRtpTransceiver) {

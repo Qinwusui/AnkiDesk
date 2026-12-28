@@ -85,7 +85,12 @@ private class OpenFileWire(private val channel: AnkiDataChannel, private val pac
 }
 
 /** A separate data-only lease. Neither accepting signaling nor authenticating grants file access. */
-class FileTransport(private val signaling: SignalingService, private val engine: WebRtcEngine, private val localId: () -> String?) {
+class FileTransport(
+    private val signaling: SignalingService,
+    private val engine: WebRtcEngine,
+    private val localId: () -> String?,
+    private val proxyActive: () -> Boolean = { false },
+) {
     val invites: Flow<SignalingEvent.IncomingConnect> = signaling.events.filterIsInstance()
     val connected get() = signaling.connected.value && signaling.terminalKick.value == null
 
@@ -105,7 +110,8 @@ class FileTransport(private val signaling: SignalingService, private val engine:
         onRoute: (TransferRoute) -> Unit,
         use: suspend (FileWire) -> Unit,
     ) {
-        for (route in TransferRoute.entries) {
+        val routes = if (proxyActive()) listOf(TransferRoute.Tls) else TransferRoute.entries
+        for (route in routes) {
             onRoute(route)
             val sid = randomUuidV4()
             var authenticated = false

@@ -1,13 +1,21 @@
 package io.github.ankidesk.webrtc
 
+import io.github.ankidesk.domain.session.EffectiveProxy
 import io.github.ankidesk.domain.session.IceServerConfig
+import io.github.ankidesk.domain.session.ProxyFailureException
+import io.github.ankidesk.domain.session.ProxyMode
+import java.io.BufferedInputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Proxy
+import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import javax.net.ssl.SNIHostName
@@ -16,18 +24,26 @@ import javax.net.ssl.SSLSocketFactory
 import kotlin.concurrent.thread
 
 // The native WebRTC builds have their own embedded roots. For the TLS-only file
-// attempt let the platform validate the public chain, without ignoring certificate
-// errors or changing the WebRTC DTLS session. No listener for direct or UDP ICE.
+// attempt and proxied WebRTC sessions, let the platform validate the public chain
+// and tunnel TURN/TLS through any active HTTP/SOCKS5/system proxy.
 internal fun createWithTurnTls(
     servers: List<IceServerConfig>,
     forceRelay: Boolean,
+    proxy: EffectiveProxy = EffectiveProxy(),
     create: (List<IceServerConfig>) -> AnkiPeerConnection,
 ): AnkiPeerConnection {
-    val server = servers.singleOrNull()
-    val url = server?.urls?.singleOrNull()
-    if (!forceRelay || server == null || url == null) return create(servers)
+    val turnsServer =
+        servers.firstNotNullOfOrNull { cfg ->
+            cfg.urls.firstOrNull { it.startsWith("turns:") }?.let { cfg to it }
+        }
+    val useBridge =
+        (proxy.isNonDirect && turnsServer != null) ||
+            (forceRelay && servers.singleOrNull()?.urls?.singleOrNull()?.startsWith("turns:") == true)
+    if (!useBridge) return create(servers)
+    val server = turnsServer?.first ?: servers.single()
+    val url = turnsServer?.second ?: server.urls.single()
     val origin = turnTlsOrigin(url) ?: return create(servers)
-    val relay = TurnTls(origin.first, origin.second)
+    val relay = TurnTls(origin.first, origin.second, proxy)
     try {
         val peer = create(listOf(server.copy(urls = listOf(relay.localUrl))))
         return object : AnkiPeerConnection by peer {
@@ -50,7 +66,11 @@ internal fun turnTlsOrigin(url: String): Pair<String, Int>? {
     return host to port.toInt()
 }
 
-internal class TurnTls(private val host: String, private val port: Int) : Closeable {
+internal class TurnTls(
+    private val host: String,
+    private val port: Int,
+    private val proxy: EffectiveProxy = EffectiveProxy(),
+) : Closeable {
     private val listener = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val slots = Semaphore(4)
@@ -112,7 +132,17 @@ internal class TurnTls(private val host: String, private val port: Int) : Closea
         tracked(upstream) {
             upstream.tcpNoDelay = true
             upstream.soTimeout = 7_000
-            upstream.connect(InetSocketAddress(host, port), 5_000)
+            val resolved = resolveProxyFor(host, port, proxy)
+            if (!resolved.isManualActive) {
+                upstream.connect(InetSocketAddress(host, port), 5_000)
+            } else {
+                upstream.connect(InetSocketAddress(resolved.host, resolved.port), 5_000)
+                when (resolved.mode) {
+                    ProxyMode.Http -> tunnelHttpConnect(upstream, host, port, resolved.username, resolved.password)
+                    ProxyMode.Socks5 -> tunnelSocks5h(upstream, host, port, resolved.username, resolved.password)
+                    else -> Unit
+                }
+            }
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val secure = factory.createSocket(upstream, host, port, true) as SSLSocket
             secure.use { tls ->
@@ -143,4 +173,95 @@ internal class TurnTls(private val host: String, private val port: Int) : Closea
         listener.close()
         sockets.forEach { runCatching { it.close() } }
     }
+}
+
+private fun resolveProxyFor(host: String, port: Int, proxy: EffectiveProxy): EffectiveProxy =
+    when (proxy.mode) {
+        ProxyMode.Direct -> EffectiveProxy(ProxyMode.Direct)
+        ProxyMode.System -> {
+            val chosen =
+                runCatching {
+                    ProxySelector.getDefault()?.select(URI("https://$host:$port"))?.firstOrNull()
+                }.getOrNull()
+            if (chosen == null || chosen.type() == Proxy.Type.DIRECT) {
+                EffectiveProxy(ProxyMode.Direct)
+            } else {
+                val addr = chosen.address() as? InetSocketAddress
+                if (addr == null) {
+                    EffectiveProxy(ProxyMode.Direct)
+                } else {
+                    EffectiveProxy(if (chosen.type() == Proxy.Type.SOCKS) ProxyMode.Socks5 else ProxyMode.Http, addr.hostString, addr.port)
+                }
+            }
+        }
+
+        else -> proxy
+    }
+
+private fun tunnelHttpConnect(socket: Socket, targetHost: String, targetPort: Int, username: String, password: String) {
+    val out = socket.outputStream
+    val auth =
+        if (username.isNotEmpty() || password.isNotEmpty()) {
+            "Proxy-Authorization: Basic ${Base64.getEncoder().encodeToString("$username:$password".encodeToByteArray())}\r\n"
+        } else {
+            ""
+        }
+    out.write("CONNECT $targetHost:$targetPort HTTP/1.1\r\nHost: $targetHost:$targetPort\r\n${auth}Connection: keep-alive\r\n\r\n".encodeToByteArray())
+    out.flush()
+    val input = socket.inputStream
+    val sb = StringBuilder()
+    while (sb.length < 16_384) {
+        val ch = input.read()
+        if (ch < 0) throw ProxyFailureException("proxy-unreachable")
+        sb.append(ch.toChar())
+        if (ch == '\n'.code && sb.endsWith("\r\n\r\n")) break
+    }
+    val code = sb.lineSequence().firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: 0
+    if (code == 407) throw ProxyFailureException("proxy-auth-failed")
+    if (code !in 200..299) throw ProxyFailureException("proxy-unreachable")
+}
+
+private fun tunnelSocks5h(socket: Socket, targetHost: String, targetPort: Int, username: String, password: String) {
+    val input = DataInputStream(BufferedInputStream(socket.inputStream))
+    val out = socket.outputStream
+    val useAuth = username.isNotEmpty() || password.isNotEmpty()
+    out.write(if (useAuth) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
+    out.flush()
+    if (input.readUnsignedByte() != 0x05) throw ProxyFailureException("proxy-unreachable")
+    when (input.readUnsignedByte()) {
+        0x00 -> Unit
+        0x02 -> {
+            val u = username.encodeToByteArray()
+            val p = password.encodeToByteArray()
+            if (u.size > 255 || p.size > 255) throw ProxyFailureException("proxy-auth-failed")
+            out.write(byteArrayOf(0x01, u.size.toByte()))
+            out.write(u)
+            out.write(byteArrayOf(p.size.toByte()))
+            out.write(p)
+            out.flush()
+            if (input.readUnsignedByte() != 0x01 || input.readUnsignedByte() != 0x00) {
+                throw ProxyFailureException("proxy-auth-failed")
+            }
+        }
+
+        0xFF -> throw ProxyFailureException("proxy-auth-failed")
+        else -> throw ProxyFailureException("proxy-unreachable")
+    }
+    val h = targetHost.encodeToByteArray()
+    if (h.isEmpty() || h.size > 255) throw ProxyFailureException("invalid-proxy")
+    out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, h.size.toByte()))
+    out.write(h)
+    out.write(byteArrayOf(((targetPort shr 8) and 0xff).toByte(), (targetPort and 0xff).toByte()))
+    out.flush()
+    val rVer = input.readUnsignedByte()
+    val rep = input.readUnsignedByte()
+    input.readUnsignedByte()
+    when (input.readUnsignedByte()) {
+        0x01 -> input.readFully(ByteArray(4))
+        0x04 -> input.readFully(ByteArray(16))
+        0x03 -> input.readFully(ByteArray(input.readUnsignedByte()))
+        else -> throw ProxyFailureException("proxy-unreachable")
+    }
+    input.readFully(ByteArray(2))
+    if (rVer != 0x05 || rep != 0x00) throw ProxyFailureException("proxy-unreachable")
 }

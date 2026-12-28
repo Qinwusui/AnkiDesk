@@ -20,18 +20,18 @@ displays) source=loopback.mm;target=DisplayProbe;flags=(-DAD_DISPLAY_PROBE=1 -I"
 video) source=loopback.mm; target=RTCProbe; flags=(-fno-exceptions -fno-rtti);;
 file) source=file_channel.mm; target=FileChannel; flags=(-I"$w/deps/prefix/include" "$runtime/lib/libsodium.a");;
 worker|worker-preview)
- source=transfer_main.mm; target=AnkiDeskTransfer; flags=(-I"$w/deps/prefix/include" "$runtime/lib/libsodium.a")
+ source=transfer_main.mm; target=AnkiDeskTransfer; flags=(-I"$w/deps/prefix/include" "$runtime/lib/libsodium.a" -lcurl)
  if [[ $1 == worker ]];then
-  flags+=(-DAD_TEST_ORIGIN=1 -lcurl)
+  flags+=(-DAD_TEST_ORIGIN=1)
  else out=$w/build/preview;mkdir -p "$out";fi;;
 share-picker-test)
  source=../tests/share_picker_mac.mm;target=SharePickerTest;flags=(-Wall -Werror);;
 desktop-lab|desktop-preview|orientation)
- source=desktop_mac.mm;target=AnkiDeskViewer;flags=(-DAD_DESKTOP_AV1=1 -I"$rtc/include/third_party/libaom/source/libaom" -I"$w/deps/prefix/include" "$runtime/lib/libsodium.a")
+ source=desktop_mac.mm;target=AnkiDeskViewer;flags=(-DAD_DESKTOP_AV1=1 -I"$rtc/include/third_party/libaom/source/libaom" -I"$w/deps/prefix/include" "$runtime/lib/libsodium.a" -lcurl)
  if [[ $1 == desktop-preview ]];then
    out=$w/build/preview;mkdir -p "$out"
  else
-   flags+=(-DAD_PATTERN_ONLY=1 -DAD_TEST_ORIGIN=1 -lcurl)
+   flags+=(-DAD_PATTERN_ONLY=1 -DAD_TEST_ORIGIN=1)
    if [[ $1 == desktop-lab ]];then flags+=(-DAD_CLIPBOARD_IMAGE_TEST=1);fi
    if [[ $1 == orientation ]];then source=../tests/orientation_mac.mm;target=OrientationProbe;fi
  fi;;

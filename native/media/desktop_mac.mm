@@ -24,6 +24,8 @@
 #import "RTCI420Buffer.h"
 #import "sdk/objc/components/video_frame_buffer/RTCCVPixelBuffer.h"
 #include <cmath>
+#include "turn_tls.hpp"
+#include "../agent/proxy_json.hpp"
 #include "viewport_mac.hpp"
 #include "display_sender_mac.hpp"
 namespace ctl = ad::control;
@@ -32,7 +34,6 @@ using auth::require;
 #ifdef AD_PATTERN_ONLY
 static double now() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
 #include "../tests/pattern.hpp"
-#include "turn_tls.hpp"
 #include "../tests/input_probe.hpp"
 #include "../tests/codec_input_probe.hpp"
 #else
@@ -644,20 +645,30 @@ static void run(Json &init) {
     require(init.at("op") == "start-view" && auth::uuid(sid) && auth::uuid(local) && auth::uuid(peer) &&
             local != peer);
 
-#ifdef AD_PATTERN_ONLY
     std::unique_ptr<ad::turn::Relay> tls;
-    std::string testOrigin;
-    if (init.contains("labTurnCA")) {
+    std::string bridgeOrigin, bridgeCert;
+    ad::proxy::WireProxy wireProxy;
+    if (init.contains("proxy")) {
+        wireProxy = ad::proxy::fromJson(init.at("proxy"));
+        ad::proxy::wipeJsonPassword(init);
+    }
+    if (wireProxy.active()
+#ifdef AD_PATTERN_ONLY
+        || init.contains("labTurnCA")
+#endif
+    ) {
         auto &urls = init.at("ice");
         const bool mixed = init.value("mixedLabIce", false);
         require(urls.is_array() && (mixed ? (!relay && init.at("loopback").get<bool>() && urls.size() == 2)
                                           : ((relay || init.value("routeProbe", false)) && urls.size() == 1)));
         auto &url = urls.back().at("url");
-        testOrigin = url.get<std::string>();
-        tls = std::make_unique<ad::turn::Relay>(testOrigin, init.at("labTurnCA").get<std::string>());
+        bridgeOrigin = url.get<std::string>();
+#ifdef AD_PATTERN_ONLY
+        bridgeCert = init.value("labTurnCA", "");
+#endif
+        tls = std::make_unique<ad::turn::Relay>(bridgeOrigin, bridgeCert, wireProxy);
         url = tls->url();
     }
-#endif
     auto encoder = [FormatEncoder new];
     bool flexible = init.value("macVideo", false);
     encoder.formatName = init.value("mobile", false) ? @"H264+VP8" : flexible ? @"desktop" : @"H264";
@@ -691,10 +702,17 @@ static void run(Json &init) {
     }
     auto factory = [[RTCPeerConnectionFactory alloc] initWithEncoderFactory:encoder decoderFactory:decoder];
     auto options = [RTCPeerConnectionFactoryOptions new];
-#ifdef AD_PATTERN_ONLY
-    if (tls || init.at("loopback").get<bool>())
+    if (tls)
         options.ignoreLoopbackNetworkAdapter = NO;
-    if ((tls && relay) || init.at("loopback").get<bool>()) {
+    if (tls && relay) {
+        options.ignoreWiFiNetworkAdapter = YES;
+        options.ignoreEthernetNetworkAdapter = YES;
+        options.ignoreVPNNetworkAdapter = YES;
+        options.ignoreCellularNetworkAdapter = YES;
+    }
+#ifdef AD_PATTERN_ONLY
+    if (init.at("loopback").get<bool>()) {
+        options.ignoreLoopbackNetworkAdapter = NO;
         options.ignoreWiFiNetworkAdapter = YES;
         options.ignoreEthernetNetworkAdapter = YES;
         options.ignoreVPNNetworkAdapter = YES;
@@ -773,9 +791,9 @@ static void run(Json &init) {
                                                      host && useDisplayEstimate(init), relayed,
                                                      !init.at("peerMac").get<bool>());
     }
-#ifdef AD_PATTERN_ONLY
     if (tls && ep->restart)
-        ep->restart->testRelay(testOrigin, init.at("labTurnCA").get<std::string>());
+        ep->restart->setRelay(bridgeOrigin, bridgeCert, wireProxy);
+#ifdef AD_PATTERN_ONLY
     if (init.value("routeProbe", false)) {
         require(ep->restart && !relay && !relayed && !init.value("mobile", true) &&
                 (init.at("loopback").get<bool>() || (inputProbe && init.value("displayFixture", false))));

@@ -4,6 +4,7 @@
         <file>Dashboard.qml</file>
         <file>SignIn.qml</file>
         <file>SettingsPanel.qml</file>
+        <file>ProxyDialog.qml</file>
         <file>PasswordPrompt.qml</file>
         <file>DeviceDetails.qml</file>
         <file>DeviceRemark.qml</file>

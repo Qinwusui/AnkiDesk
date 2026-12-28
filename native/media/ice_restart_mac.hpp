@@ -1,5 +1,6 @@
 #pragma once
 #include "display_offer_mac.hpp"
+#include "turn_tls.hpp"
 #include "../session/ice_path.hpp"
 // All state transitions run on the existing window/worker thread. WebRTC
 // callbacks only set the atomic completion flag. Do not wait for gathering
@@ -14,10 +15,11 @@ class MacIceRestart {
     std::string mine, theirs, previous, remoteWire;
     std::shared_ptr<std::atomic_int> done;
     Clock::time_point firstCandidate{};
+    std::string origin, ca;
+    ad::proxy::WireProxy proxy;
+    std::unique_ptr<ad::turn::Relay> replacement;
 #ifdef AD_PATTERN_ONLY
     bool migration = false, testRelayOnly = false;
-    std::string origin, ca;
-    std::unique_ptr<ad::turn::Relay> replacement;
 #endif
 
     void local() {
@@ -139,11 +141,15 @@ class MacIceRestart {
           screens(screens), mine(std::move(mine)), theirs(std::move(theirs)), wasRelay(initialRelay) {
         require(!displayEstimate || (host && screens > 1));
     }
+    void setRelay(const std::string &source, const std::string &certificate, ad::proxy::WireProxy wp = {}) {
+        origin = source;
+        ca = certificate;
+        proxy = std::move(wp);
+    }
 #ifdef AD_PATTERN_ONLY
     void testMigration() { migration = true; }
     void testRelay(const std::string &source, const std::string &certificate) {
-        origin = source;
-        ca = certificate;
+        setRelay(source, certificate);
     }
 #endif
     void negotiatedRemote(const std::string &sdp) {
@@ -157,21 +163,26 @@ class MacIceRestart {
             require(pc.signalingState == RTCSignalingStateStable && cmd.contains("value") != host);
             pulse.beginRestart(Clock::now());
             observation.reset();
-#ifdef AD_PATTERN_ONLY
-            // The isolated TLS bridge pins exactly one private UDP sender. A
+            // The isolated/proxied TLS bridge pins exactly one private UDP sender. A
             // new ICE socket must receive its own independently verified bridge.
-            if (migration || !origin.empty()) {
+            bool doMigrate = false;
+#ifdef AD_PATTERN_ONLY
+            doMigrate = migration;
+#endif
+            if (doMigrate || !origin.empty()) {
                 auto cfg = pc.configuration;
-                require(cfg.iceServers.count == ((relay || migration) ? 1u : 2u));
+                require(cfg.iceServers.count == ((relay || doMigrate) ? 1u : 2u));
+#ifdef AD_PATTERN_ONLY
                 if (migration) {
                     // Restrict candidates on this synthetic test endpoint
                     // for exactly one ICE generation. Never edit host routing.
                     testRelayOnly = !testRelayOnly;
                     cfg.iceTransportPolicy = testRelayOnly ? RTCIceTransportPolicyRelay : RTCIceTransportPolicyAll;
                 }
+#endif
                 if (!origin.empty()) {
                     auto old = cfg.iceServers.lastObject;
-                    replacement = std::make_unique<ad::turn::Relay>(origin, ca);
+                    replacement = std::make_unique<ad::turn::Relay>(origin, ca, proxy);
                     NSMutableArray<RTCIceServer *> *servers = [cfg.iceServers mutableCopy];
                     servers[servers.count - 1] = [[RTCIceServer alloc] initWithURLStrings:@[ ns(replacement->url()) ]
                                                                                   username:old.username
@@ -180,7 +191,6 @@ class MacIceRestart {
                 }
                 require([pc setConfiguration:cfg]);
             }
-#endif
             if (host) {
                 local();
                 return;

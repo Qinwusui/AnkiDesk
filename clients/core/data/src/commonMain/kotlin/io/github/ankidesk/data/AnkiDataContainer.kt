@@ -13,12 +13,24 @@ import io.github.ankidesk.domain.device.DeviceRepository
 class AnkiDataContainer(
     database: AnkiDatabase,
     private val sessionStore: SessionStore,
-    engine: HttpClientEngine = createPlatformHttpEngine(),
+    engine: HttpClientEngine? = null,
     deviceNameProvider: () -> String = ::defaultDeviceName,
     platformProvider: () -> DevicePlatform = ::currentDevicePlatform,
+    proxyStore: ProxyStore = InMemoryProxyStore(),
 ) {
-    val httpClient: HttpClient = createAnkiHttpClient(engine)
-    private val apiClient = AnkiApiClient(httpClient)
+    val proxyManager: ProxyManager =
+        if (engine != null) {
+            ProxyManager(store = proxyStore, engineFactory = { engine })
+        } else {
+            ProxyManager(store = proxyStore)
+        }
+    val httpClient: HttpClient get() = proxyManager.currentHttpClient
+    private val apiClient =
+        AnkiApiClient(
+            httpProvider = { proxyManager.currentHttpClient },
+            effectiveProxy = proxyManager::effectiveProxy,
+            onProxyFailure = proxyManager::reportRuntimeFailure,
+        )
     val deviceCache = DeviceCache(database)
     private val defaultAuthRepo = DefaultAuthRepository(apiClient, sessionStore, deviceCache)
     private val defaultDeviceRepo =
@@ -47,7 +59,9 @@ class AnkiDataContainer(
 
     fun currentDeviceId(): String? = sessionStore.load().currentDeviceId
 
+    fun currentServerUrl(): String = sessionStore.loadForStartup().serverUrl
+
     fun close() {
-        httpClient.close()
+        proxyManager.close()
     }
 }

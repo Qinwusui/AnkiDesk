@@ -152,6 +152,8 @@ final class Desk: ObservableObject, IosObserver {
     @Published var zh = false
     @Published var theme = "system"
     @Published var settings = false
+    @Published var showProxySheet = false
+    @Published var proxy = IosProxyState(mode: "direct", host: "", port: 0, username: "", hasPassword: false, degraded: false, testing: false)
     @Published var filePeer: String?
     private(set) var client: IosClient!
 
@@ -168,6 +170,16 @@ final class Desk: ObservableObject, IosObserver {
     func devices(value: IosDevices) { devices = value }
     func session(phase: String) { self.phase = phase; if phase != "Active" { handle = false } }
     func floating(visible: Bool) { handle = visible }
+    func proxy(value: IosProxyState) { self.proxy = value }
+    var proxySummary: String {
+        if proxy.degraded { return t("代理不可用，已临时降级直连", "Proxy unavailable (direct fallback)") }
+        switch proxy.mode {
+        case "system": return t("跟随系统代理", "System proxy")
+        case "http": return "HTTP \(proxy.host):\(proxy.port)"
+        case "socks5": return "SOCKS5 \(proxy.host):\(proxy.port)"
+        default: return t("直连", "Direct")
+        }
+    }
     func transfers(available: Bool, pending: Bool) {
         canTransfer = available; self.pending = pending
         if !available { filePeer = nil }
@@ -228,6 +240,27 @@ struct ContentView: View {
             } else {
                 Account(desk: desk)
             }
+            if desk.proxy.degraded && desk.phase == "Idle" && !desk.showProxySheet {
+                VStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(desk.t("代理不可用，已临时降级直连", "Proxy unavailable · direct"))
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer()
+                        Button(desk.t("重试", "Retry")) { desk.client.retryProxy() }
+                            .font(.footnote.weight(.semibold))
+                        Button(desk.t("设置", "Settings")) { desk.showProxySheet = true }
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .matteCard(palette: palette, radius: 12, strong: true)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    Spacer()
+                }
+            }
             if scene != .active || confirmResume {
                 palette.background.ignoresSafeArea()
                 VStack(spacing: 20) {
@@ -248,6 +281,7 @@ struct ContentView: View {
         }
         .preferredColorScheme(desk.theme == "system" ? nil : desk.theme == "dark" ? .dark : .light)
         .tint(palette.primary)
+        .sheet(isPresented: $desk.showProxySheet) { ProxySheet(desk: desk) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             locked = true; desk.client.active(value: false)
         }
@@ -374,6 +408,21 @@ private struct Account: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 8) {
+                        Button { desk.showProxySheet = true } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "gearshape")
+                                    .foregroundStyle(palette.textPrimary)
+                                    .frame(width: 34, height: 34)
+                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 9))
+                                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.border, lineWidth: 1))
+                                if desk.proxy.mode != "direct" {
+                                    Circle()
+                                        .fill(desk.proxy.degraded ? Color.orange : palette.primary)
+                                        .frame(width: 8, height: 8)
+                                        .padding(4)
+                                }
+                            }
+                        }.accessibilityLabel(desk.t("代理设置", "Proxy settings"))
                         Button(action: desk.changeLanguage) {
                             Image(systemName: "globe")
                                 .foregroundStyle(palette.textPrimary)
@@ -640,6 +689,23 @@ private struct Preferences: View {
                             Label(desk.t("English", "简体中文"), systemImage: "globe")
                         }.listRowBackground(palette.surface)
                     }
+                    Section(desk.t("网络", "Network")) {
+                        Button { desk.showProxySheet = true } label: {
+                            HStack {
+                                Label(desk.t("网络代理", "Network Proxy"), systemImage: "network")
+                                    .foregroundStyle(palette.textPrimary)
+                                Spacer()
+                                Text(desk.proxySummary)
+                                    .font(.footnote)
+                                    .foregroundStyle(desk.proxy.degraded ? Color.orange : palette.textSecondary)
+                            }
+                        }.listRowBackground(palette.surface)
+                        if desk.proxy.degraded {
+                            Button { desk.client.retryProxy() } label: {
+                                Label(desk.t("重新测试代理", "Retry proxy"), systemImage: "arrow.clockwise")
+                            }.listRowBackground(palette.surface)
+                        }
+                    }
                 }
                 .scrollContentBackground(.hidden)
             }
@@ -704,6 +770,239 @@ private struct SessionView: UIViewControllerRepresentable {
     let client: IosClient
     func makeUIViewController(context: Context) -> UIViewController { client.sessionView() }
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
+}
+
+private struct ProxySheet: View {
+    @ObservedObject var desk: Desk
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var mode = "direct"
+    @State private var host = ""
+    @State private var portText = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var keepSaved = false
+    @State private var showPwd = false
+    @State private var localError: String?
+    @State private var testing = false
+    @State private var testedKey: String?
+    @State private var testResult: IosProxyTestResult?
+    @State private var confirmReconnect = false
+    @State private var splitting = false
+
+    private var isManual: Bool { mode == "http" || mode == "socks5" }
+    private var draftKey: String {
+        let passTag = !password.isEmpty ? "N:\(password)" : (keepSaved ? "KEEP" : "NONE")
+        return "\(mode)|\(host.trimmingCharacters(in: .whitespaces))|\(portText.trimmingCharacters(in: .whitespaces))|\(username)|\(passTag)"
+    }
+    private var canSave: Bool {
+        if testing { return false }
+        if !isManual { return true }
+        return testedKey == draftKey && testResult?.controlOk == true
+    }
+
+    private func maybeSplitUri(_ raw: String) {
+        guard !splitting else { return }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return }
+        if s.contains("://"), let url = URL(string: s), let scheme = url.scheme?.lowercased(),
+           ["http", "socks5", "socks5h"].contains(scheme), let h = url.host, let p = url.port {
+            splitting = true
+            mode = scheme.hasPrefix("socks") ? "socks5" : "http"
+            host = h
+            portText = String(p)
+            if let u = url.user { username = u }
+            if let pw = url.password, !pw.isEmpty { password = pw; keepSaved = false }
+            localError = nil
+            splitting = false
+        } else if !s.contains("://"), let colon = s.lastIndex(of: ":"),
+                  let p = Int(s[s.index(after: colon)...]), (1...65535).contains(p) {
+            let h = String(s[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            guard !h.isEmpty, !h.contains(" ") else { return }
+            splitting = true
+            host = h
+            portText = String(p)
+            localError = nil
+            splitting = false
+        }
+    }
+
+    private func errorText(_ code: String?) -> String {
+        switch code {
+        case "proxy-auth-failed": return desk.t("代理认证失败", "Proxy authentication failed")
+        case "proxy-unreachable": return desk.t("无法连接代理", "Proxy unreachable")
+        case "proxy-timeout": return desk.t("连接代理超时", "Proxy timeout")
+        case "server-unreachable": return desk.t("代理已连通但服务不可达", "Service unreachable via proxy")
+        case "relay-timeout": return desk.t("中继超时（媒体可能受限）", "Relay timeout (media limited)")
+        case "relay-unreachable": return desk.t("中继不可达（媒体可能受限）", "Relay unreachable (media limited)")
+        default: return code ?? desk.t("连接失败", "Failed")
+        }
+    }
+
+    private func validate() -> Int? {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty, h.count <= 253 else {
+            localError = desk.t("请输入有效的代理主机地址。", "Enter a valid host.")
+            return nil
+        }
+        guard let p = Int(portText.trimmingCharacters(in: .whitespaces)), (1...65535).contains(p) else {
+            localError = desk.t("请输入 1–65535 之间的端口。", "Enter a port between 1 and 65535.")
+            return nil
+        }
+        localError = nil
+        return p
+    }
+
+    private func runTest() {
+        guard let p = validate() else { return }
+        testing = true
+        let key = draftKey
+        desk.client.testProxy(mode: mode, host: host.trimmingCharacters(in: .whitespaces), port: Int32(p),
+                              username: username, password: password, keepSavedPassword: keepSaved) { res in
+            testing = false
+            testedKey = key
+            testResult = res
+        }
+    }
+
+    private func commitSave() {
+        let p = isManual ? (Int(portText.trimmingCharacters(in: .whitespaces)) ?? 0) : 0
+        desk.client.saveProxy(mode: mode, host: isManual ? host.trimmingCharacters(in: .whitespaces) : "",
+                              port: Int32(p), username: isManual ? username : "",
+                              password: isManual ? password : "", keepSavedPassword: isManual && keepSaved) { ok in
+            if ok.boolValue {
+                password = ""
+                dismiss()
+            } else {
+                localError = desk.t("请先通过信令连通性测试。", "Pass signaling test first.")
+            }
+        }
+    }
+
+    var body: some View {
+        let palette = AnkiPalette.resolve(scheme)
+        NavigationStack {
+            ZStack {
+                palette.background.ignoresSafeArea()
+                Form {
+                    Section {
+                        Picker(desk.t("模式", "Mode"), selection: $mode) {
+                            Text(desk.t("直连", "Direct")).tag("direct")
+                            Text(desk.t("系统", "System")).tag("system")
+                            Text("HTTP").tag("http")
+                            Text("SOCKS5").tag("socks5")
+                        }
+                        .pickerStyle(.segmented)
+                        .listRowBackground(palette.surface)
+                        Text(mode == "direct"
+                             ? desk.t("直接连接服务。切回直连保存后，将立即删除已保存的代理密码。", "Connect directly. Saving deletes stored proxy password.")
+                             : mode == "system"
+                             ? desk.t("跟随系统代理及 PAC。保存后立即删除已保存的代理密码。", "Follow OS proxy/PAC. Saving deletes stored proxy password.")
+                             : mode == "socks5"
+                             ? desk.t("iOS 原生 SOCKS5 代理，支持远程解析与账密认证。", "Native iOS SOCKS5 proxy with optional auth.")
+                             : desk.t("HTTP CONNECT 代理，支持粘贴完整 URI 自动拆分。", "HTTP CONNECT proxy with URI paste auto-split."))
+                        .font(.footnote)
+                        .foregroundStyle(palette.textSecondary)
+                        .listRowBackground(palette.surface)
+                    }
+                    if isManual {
+                        Section(desk.t("代理服务器", "Proxy server")) {
+                            TextField(desk.t("主机（支持粘贴 URI）", "Host (or paste URI)"), text: $host)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onChange(of: host) { _, val in maybeSplitUri(val) }
+                                .listRowBackground(palette.surface)
+                            TextField(mode == "socks5" ? "1080" : "7890", text: $portText)
+                                .keyboardType(.numberPad)
+                                .listRowBackground(palette.surface)
+                            TextField(desk.t("用户名（可选）", "Username (optional)"), text: $username)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .listRowBackground(palette.surface)
+                            HStack {
+                                Group {
+                                    if showPwd {
+                                        TextField(keepSaved && desk.proxy.hasPassword ? desk.t("已保存（留空保留）", "Saved (blank keeps)") : desk.t("密码（可选）", "Password (optional)"), text: $password)
+                                    } else {
+                                        SecureField(keepSaved && desk.proxy.hasPassword ? desk.t("已保存（留空保留）", "Saved (blank keeps)") : desk.t("密码（可选）", "Password (optional)"), text: $password)
+                                    }
+                                }
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onChange(of: password) { _, val in if !val.isEmpty { keepSaved = false } }
+                                Button { showPwd.toggle() } label: {
+                                    Image(systemName: showPwd ? "eye.slash" : "eye").foregroundStyle(palette.textSecondary)
+                                }.buttonStyle(.plain)
+                            }.listRowBackground(palette.surface)
+                        }
+                        Section(desk.t("连通性测试", "Connectivity test")) {
+                            Button(action: runTest) {
+                                HStack {
+                                    if testing { ProgressView() } else { Image(systemName: "waveform.path.ecg") }
+                                    Text(testing ? desk.t("测试中…", "Testing…") : desk.t("测试连接", "Test connection"))
+                                }
+                            }
+                            .disabled(testing)
+                            .listRowBackground(palette.surface)
+                            if testedKey == draftKey, let res = testResult {
+                                Label(
+                                    res.controlOk ? desk.t("信令服务：通过 · \(res.controlMs) ms", "Signaling: OK · \(res.controlMs) ms")
+                                                  : desk.t("信令服务：\(errorText(res.controlError))", "Signaling: \(errorText(res.controlError))"),
+                                    systemImage: res.controlOk ? "checkmark.circle.fill" : "xmark.circle.fill"
+                                )
+                                .foregroundStyle(res.controlOk ? palette.success : palette.danger)
+                                .listRowBackground(palette.surface)
+                                Label(
+                                    res.relayOk ? desk.t("中继隧道：通过 · \(res.relayMs) ms", "Relay: OK · \(res.relayMs) ms")
+                                                : desk.t("中继隧道：\(errorText(res.relayError))", "Relay: \(errorText(res.relayError))"),
+                                    systemImage: res.relayOk ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                                )
+                                .foregroundStyle(res.relayOk ? palette.success : Color.orange)
+                                .listRowBackground(palette.surface)
+                            }
+                        }
+                    }
+                    if let localError {
+                        Section {
+                            Text(localError).foregroundStyle(palette.danger).listRowBackground(palette.surface)
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle(desk.t("代理设置", "Proxy Settings"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(desk.t("取消", "Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(desk.t("保存", "Save")) {
+                        if isManual && validate() == nil { return }
+                        if desk.client.hasActiveSession() {
+                            confirmReconnect = true
+                        } else {
+                            commitSave()
+                        }
+                    }
+                    .disabled(!canSave)
+                }
+            }
+            .alert(desk.t("确认切换代理？", "Switch proxy?"), isPresented: $confirmReconnect) {
+                Button(desk.t("取消", "Cancel"), role: .cancel) {}
+                Button(desk.t("断开并保存", "Disconnect & Save"), role: .destructive) { commitSave() }
+            } message: {
+                Text(desk.t("修改代理将断开当前远程会话/文件传输并重新连接。", "Saving disconnects active sessions and reconnects via the new proxy."))
+            }
+            .onAppear {
+                mode = desk.proxy.mode
+                host = desk.proxy.host
+                portText = desk.proxy.port > 0 ? String(desk.proxy.port) : ""
+                username = desk.proxy.username
+                password = ""
+                keepSaved = desk.proxy.hasPassword
+            }
+        }
+    }
 }
 
 private struct TransferView: UIViewControllerRepresentable {

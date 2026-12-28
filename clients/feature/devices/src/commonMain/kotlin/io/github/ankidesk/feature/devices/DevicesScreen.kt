@@ -58,6 +58,10 @@ fun DevicesScreen(
     displayScaleMode: String? = null,
     onDisplayScaleModeChanged: ((String) -> Unit)? = null,
     hostAccessSaveState: HostAccessSaveState = HostAccessSaveState.Idle,
+    proxySummary: String? = null,
+    proxyDegraded: Boolean = false,
+    onOpenProxySettings: (() -> Unit)? = null,
+    onRetryProxy: (() -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val strings = devicesStrings(isZh)
@@ -136,6 +140,10 @@ fun DevicesScreen(
                             onOrientationLockChanged = onOrientationLockChanged,
                             displayScaleMode = displayScaleMode,
                             onDisplayScaleModeChanged = onDisplayScaleModeChanged,
+                            proxySummary = proxySummary,
+                            proxyDegraded = proxyDegraded,
+                            onOpenProxySettings = onOpenProxySettings,
+                            onRetryProxy = onRetryProxy,
                         )
                     }
                     if (navLayout == DevicesNavLayout.BottomBar && !focusDetails && !compactEditing) {
@@ -254,6 +262,10 @@ private fun DevicesPageContent(
     onOrientationLockChanged: ((String) -> Unit)?,
     displayScaleMode: String?,
     onDisplayScaleModeChanged: ((String) -> Unit)?,
+    proxySummary: String?,
+    proxyDegraded: Boolean,
+    onOpenProxySettings: (() -> Unit)?,
+    onRetryProxy: (() -> Unit)?,
 ) {
     when (page) {
         DevicesPage.Remote -> {
@@ -331,6 +343,10 @@ private fun DevicesPageContent(
                 onOrientationLockChanged = onOrientationLockChanged,
                 displayScaleMode = displayScaleMode,
                 onDisplayScaleModeChanged = onDisplayScaleModeChanged,
+                proxySummary = proxySummary,
+                proxyDegraded = proxyDegraded,
+                onOpenProxySettings = onOpenProxySettings,
+                onRetryProxy = onRetryProxy,
             )
         }
     }

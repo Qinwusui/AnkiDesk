@@ -74,14 +74,18 @@ class DefaultRemoteSessionManager(
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     clipboardEnabled: Boolean = false,
     clipboardAutoSync: () -> Boolean = { false },
+    proxyActive: () -> Boolean = { false },
 ) : RemoteControlController,
     HostAgentController {
-    private val controller = RemoteSessionController(signaling, webrtc, localDeviceIdProvider, scope, clipboardEnabled, clipboardAutoSync)
+    private val controller =
+        RemoteSessionController(signaling, webrtc, localDeviceIdProvider, scope, clipboardEnabled, clipboardAutoSync, proxyActive)
     private val hostCoordinator =
-        HostSessionCoordinator(signaling, webrtc, hostAdapter, localDeviceIdProvider, scope, clipboardEnabled, clipboardAutoSync) {
+        HostSessionCoordinator(signaling, webrtc, hostAdapter, localDeviceIdProvider, scope, clipboardEnabled, clipboardAutoSync, proxyActive) {
             controller.sessionState.value.phase
                 .let { it != RemoteSessionPhase.Idle && it != RemoteSessionPhase.Failed }
         }
+
+    suspend fun disconnectActiveHostSession() = hostCoordinator.disconnectActiveSession()
 
     suspend fun stopHostingAndClearPassword() = hostCoordinator.stopAndClear()
 

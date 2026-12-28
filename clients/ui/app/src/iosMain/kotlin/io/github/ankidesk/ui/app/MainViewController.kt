@@ -6,7 +6,13 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import platform.UIKit.UIViewController
 import io.github.ankidesk.data.AnkiDataContainer
+import io.github.ankidesk.data.IosProxyBridge
+import io.github.ankidesk.data.IosProxyBridgeHolder
+import io.github.ankidesk.data.IosProxyStore
+import platform.Foundation.NSURLSessionConfiguration
 import io.github.ankidesk.domain.auth.SessionState
+import io.github.ankidesk.domain.session.ProxyConfig
+import io.github.ankidesk.domain.session.ProxyMode
 import io.github.ankidesk.domain.session.RemoteSessionPhase
 import io.github.ankidesk.feature.auth.AuthStore
 import io.github.ankidesk.feature.auth.AuthMode
@@ -20,6 +26,23 @@ import io.github.ankidesk.ui.designsystem.AnkiAppRoot
 class IosDevice(val id: String, val name: String, val original: String, val platform: String, val online: Boolean, val local: Boolean)
 class IosAccount(val mode: String, val email: String, val busy: Boolean, val message: String?)
 class IosDevices(val rows: List<IosDevice>, val loading: Boolean, val issue: String?)
+class IosProxyState(
+    val mode: String,
+    val host: String,
+    val port: Int,
+    val username: String,
+    val hasPassword: Boolean,
+    val degraded: Boolean,
+    val testing: Boolean,
+)
+class IosProxyTestResult(
+    val controlOk: Boolean,
+    val controlMs: Int,
+    val controlError: String?,
+    val relayOk: Boolean,
+    val relayMs: Int,
+    val relayError: String?,
+)
 
 interface IosObserver {
     fun account(value: IosAccount)
@@ -27,6 +50,7 @@ interface IosObserver {
     fun session(phase: String)
     fun floating(visible: Boolean)
     fun transfers(available: Boolean, pending: Boolean)
+    fun proxy(value: IosProxyState)
 }
 
 /** One graph per app, not per SwiftUI redraw or presentation. */
@@ -55,7 +79,53 @@ class IosClient(media: IosMedia, private val observer: IosObserver) {
 
     init {
         iosMedia = media
-        graph = createAnkiAppGraph(AnkiDataContainer(createPlatformDatabase(), createPlatformSessionStore()), clientPreferences = prefs)
+        IosProxyBridgeHolder.bridge =
+            object : IosProxyBridge {
+                override fun configureSession(
+                    config: NSURLSessionConfiguration,
+                    mode: String,
+                    host: String,
+                    port: Int,
+                    username: String,
+                    password: String,
+                ) = media.configureSession(config, mode, host, port, username, password)
+
+                override fun probeTurnTls(
+                    host: String,
+                    port: Int,
+                    mode: String,
+                    proxyHost: String,
+                    proxyPort: Int,
+                    username: String,
+                    password: String,
+                    timeoutMs: Int,
+                    completion: (Boolean, Long, String?) -> Unit,
+                ) = media.probeTurnTls(host, port, mode, proxyHost, proxyPort, username, password, timeoutMs, completion)
+            }
+        graph =
+            createAnkiAppGraph(
+                AnkiDataContainer(
+                    database = createPlatformDatabase(),
+                    sessionStore = createPlatformSessionStore(),
+                    proxyStore = IosProxyStore(),
+                ),
+                clientPreferences = prefs,
+            )
+        scope.launch {
+            graph.proxyState.collect { st ->
+                observer.proxy(
+                    IosProxyState(
+                        mode = st.saved.mode.wire,
+                        host = st.saved.host,
+                        port = st.saved.port,
+                        username = st.saved.username,
+                        hasPassword = st.saved.hasPassword,
+                        degraded = st.degraded,
+                        testing = st.testing,
+                    ),
+                )
+            }
+        }
         scope.launch {
             graph.observeSession().distinctUntilChangedBy { (it as? SessionState.SignedIn)?.authenticationEpoch }.collectLatest { state ->
                 if (state is SessionState.SignedIn) signedIn(state) else signedOut(state)
@@ -136,6 +206,43 @@ class IosClient(media: IosMedia, private val observer: IosObserver) {
     fun disconnect() { scope.launch { graph.disconnectRemoteSession() } }
     fun menu() { overlay?.invoke(SessionIntent.SetToolbarExpanded(true)) }
     fun keyboard() { overlay?.invoke(SessionIntent.SetFullKeyboardVisible(true)) }
+    fun hasActiveSession(): Boolean = graph.hasActiveProxyWork()
+    fun testProxy(
+        mode: String,
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+        keepSavedPassword: Boolean,
+        result: (IosProxyTestResult) -> Unit,
+    ) {
+        val draft = ProxyConfig(ProxyMode.fromWire(mode), host.trim(), port, username, password, password.isNotEmpty() || keepSavedPassword)
+        scope.launch {
+            val r = graph.testProxy(draft, keepSavedPassword)
+            result(IosProxyTestResult(r.controlOk, r.controlMs, r.controlError, r.relayOk, r.relayMs, r.relayError))
+        }
+    }
+    fun saveProxy(
+        mode: String,
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+        keepSavedPassword: Boolean,
+        result: (Boolean) -> Unit,
+    ) {
+        val parsedMode = ProxyMode.fromWire(mode)
+        val draft =
+            if (parsedMode.isManual) {
+                ProxyConfig(parsedMode, host.trim(), port, username, password, password.isNotEmpty() || keepSavedPassword)
+            } else {
+                ProxyConfig(mode = parsedMode)
+            }
+        scope.launch {
+            result(graph.applyProxyConfig(draft, keepSavedPassword && parsedMode.isManual))
+        }
+    }
+    fun retryProxy() { scope.launch { graph.retryProxy() } }
     fun filesView(peer: String, dismiss: () -> Unit): UIViewController = ComposeUIViewController {
         val center by graph.transfers.collectAsState()
         val owner by graph.authorizationReady.collectAsState()

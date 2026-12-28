@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
+#include "../agent/proxy_wire.hpp"
 #include <curl/curl.h>
 #include <algorithm>
 #include <array>
@@ -55,7 +56,7 @@ inline std::string origin(std::string_view url) {
               last == std::to_string(octet));
     }
 #else
-    check(host == AD_ENDPOINT_HOST && port == AD_ENDPOINT_PORT);
+    check((host == AD_ENDPOINT_HOST && port == AD_ENDPOINT_PORT) || (host == "turn.cloudflare.com" && port == "443"));
 #endif
     return "https://" + std::string(url);
 }
@@ -105,6 +106,7 @@ class Relay {
     std::atomic_bool done{false};
     std::thread thread;
     std::string upstream;
+    ad::proxy::WireProxy proxy;
     unsigned port = 0;
 #ifdef AD_TEST_ORIGIN
     std::string ca;
@@ -138,7 +140,7 @@ class Relay {
         set(CURLOPT_PROTOCOLS_STR, "https");
         set(CURLOPT_CONNECT_ONLY, 1L);
         set(CURLOPT_NOSIGNAL, 1L);
-        set(CURLOPT_PROXY, "");
+        check(ad::proxy::applyCurlProxy(c, proxy) == CURLE_OK);
         set(CURLOPT_SSL_ENABLE_ALPN, 0L); // shared edge detects TURN from the Allocate header
         set(CURLOPT_SSL_VERIFYPEER, 1L);
         set(CURLOPT_SSL_VERIFYHOST, 2L);
@@ -232,7 +234,9 @@ class Relay {
 
   public:
     Relay(const Relay &) = delete;
-    explicit Relay(std::string_view url, const std::string &certificate = {}) : upstream(origin(url)) {
+    explicit Relay(std::string_view url, const std::string &certificate = {},
+                   ad::proxy::WireProxy wireProxy = {})
+        : upstream(origin(url)), proxy(std::move(wireProxy)) {
 #ifdef AD_TEST_ORIGIN
         ca = certificate;
 #else

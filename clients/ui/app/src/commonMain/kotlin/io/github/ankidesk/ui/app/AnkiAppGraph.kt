@@ -43,7 +43,11 @@ import io.github.ankidesk.domain.session.DisconnectRemoteSessionUseCase
 import io.github.ankidesk.domain.session.HostAgentController
 import io.github.ankidesk.domain.session.ObserveHostStatusUseCase
 import io.github.ankidesk.domain.session.ObserveRemoteSessionUseCase
+import io.github.ankidesk.domain.session.ProxyConfig
+import io.github.ankidesk.domain.session.ProxyRuntimeState
+import io.github.ankidesk.domain.session.ProxyTestResult
 import io.github.ankidesk.domain.session.RemoteControlController
+import io.github.ankidesk.domain.session.RemoteSessionPhase
 import io.github.ankidesk.domain.session.RetryRemoteSessionUseCase
 import io.github.ankidesk.domain.session.SendRemoteInputUseCase
 import io.github.ankidesk.domain.session.SignalingService
@@ -118,6 +122,33 @@ class AnkiAppGraph internal constructor(
 
     internal val restoreRequired get() = hostAccessPreferences.restoreRequired
     internal val hostAccessSaveState get() = hostAccessPreferences.saveState
+    val proxyState: StateFlow<ProxyRuntimeState> get() = container.proxyManager.state
+
+    fun hasActiveProxyWork(): Boolean =
+        sessionManager.sessionState.value.phase != RemoteSessionPhase.Idle ||
+            sessionManager.hostStatus.value.activeSessionId != null ||
+            (transferState.value?.board?.value?.tasks?.any { !it.finished } == true)
+
+    suspend fun testProxy(draft: ProxyConfig, keepSavedPassword: Boolean): ProxyTestResult =
+        container.proxyManager.testConnection(
+            draft = draft,
+            keepSavedPassword = keepSavedPassword,
+            serverUrl = authorizationReadyFlow.value?.serverUrl ?: container.currentServerUrl(),
+        )
+
+    suspend fun applyProxyConfig(draft: ProxyConfig, keepSavedPassword: Boolean): Boolean {
+        if (!container.proxyManager.canApply(draft, keepSavedPassword)) return false
+        if (hasActiveProxyWork()) {
+            runCatching { sessionManager.disconnect("proxy_changed") }
+            if (sessionManager.hostStatus.value.activeSessionId != null) {
+                runCatching { sessionManager.disconnectActiveHostSession() }
+            }
+        }
+        return container.proxyManager.applyConfig(draft, keepSavedPassword)
+    }
+
+    suspend fun retryProxy(): ProxyTestResult =
+        container.proxyManager.retry(authorizationReadyFlow.value?.serverUrl ?: container.currentServerUrl())
 
     internal suspend fun restoreHostPassword() =
         withContext(Dispatchers.Default) {
@@ -141,7 +172,13 @@ class AnkiAppGraph internal constructor(
         sessionScope.launch {
             authorizationReady.collectLatest { owner ->
                 if (owner?.currentDeviceId == null || owner.serverUrl.substringBefore(':') !in setOf("https", "wss")) return@collectLatest
-                val files = FileTransport(signalingService, webrtcEngine, container::currentDeviceId)
+                val files =
+                    FileTransport(
+                        signaling = signalingService,
+                        engine = webrtcEngine,
+                        localId = container::currentDeviceId,
+                        proxyActive = { container.proxyManager.effectiveProxy().isNonDirect },
+                    )
                 val center =
                     runCatching {
                         createTransferCenter(
@@ -269,7 +306,7 @@ class AnkiAppGraph internal constructor(
 
 fun createAnkiAppGraph(
     container: AnkiDataContainer,
-    webrtcEngine: WebRtcEngine = createPlatformWebRtcEngine(),
+    webrtcEngine: WebRtcEngine = createPlatformWebRtcEngine(container.proxyManager::effectiveProxy),
     hostIntegration: PlatformHostIntegration = createPlatformHostIntegration(),
     hostConfiguration: HostConfigurationLifecycle? = null,
     persistPasswords: Boolean = true,
@@ -286,6 +323,7 @@ fun createAnkiAppGraph(
             scope = sessionScope,
             clipboardEnabled = clipboardSupported,
             clipboardAutoSync = { clientPreferences.autoClipboard },
+            proxyActive = { container.proxyManager.effectiveProxy().isNonDirect },
         )
     // Optional remote password recall may be unavailable, but a failed host write must be visible and retryable.
     val vault = lazy { if (persistPasswords) platformConnectionPasswordVault() else null }
@@ -343,7 +381,12 @@ fun rememberDefaultAnkiAppGraph(): AnkiAppGraph {
     val graph =
         remember {
             val db = createPlatformDatabase()
-            val container = AnkiDataContainer(database = db, sessionStore = createPlatformSessionStore())
+            val container =
+                AnkiDataContainer(
+                    database = db,
+                    sessionStore = createPlatformSessionStore(),
+                    proxyStore = createPlatformProxyStore(),
+                )
             createAnkiAppGraph(container)
         }
     DisposableEffect(graph) {

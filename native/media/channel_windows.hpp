@@ -19,6 +19,7 @@
 #include "../session/pulse.hpp"
 #include "../session/display_session.hpp"
 #include "turn_tls.hpp"
+#include "../agent/proxy_json.hpp"
 #include "ice_restart_dc.hpp"
 #include "../session/ice_gather.hpp"
 #include <rtc/rtc.h>
@@ -107,6 +108,7 @@ class Channel : public t::Wire {
     const bool desktop, hosting;
     std::unique_ptr<ad::turn::Relay> tls;
     std::string tlsOrigin, tlsCertificate;
+    ad::proxy::WireProxy tlsProxy;
     unsigned initialBridgePort = 0;
     bool requireRelay = false, selectedRelay = false;
     Clock::time_point nextPathCheck{};
@@ -117,9 +119,9 @@ class Channel : public t::Wire {
             return {0, 0};
         // Each bridge accepts exactly one local ICE socket. Never rebind it
         // from an incoming Allocate, or accept an upstream chosen by the peer.
-        auto next = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate);
+        auto next = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate, tlsProxy);
         if (next->localPort() == initialBridgePort)
-            next = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate);
+            next = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate, tlsProxy);
         tls = std::move(next);
         return {initialBridgePort, tls->localPort()};
     }
@@ -442,6 +444,10 @@ class Channel : public t::Wire {
             exchange.configure(init.value("autoClipboard", true), init.value("mobile", false));
         int route = desktop ? (init.at("relay").get<bool>() ? 2 : 1) : init.at("route").get<int>();
         t::require(route >= 1 && route <= 3);
+        if (init.contains("proxy")) {
+            tlsProxy = ad::proxy::fromJson(init.at("proxy"));
+            ad::proxy::wipeJsonPassword(init);
+        }
         if (route == 3)
             t::require(init.at("ice").size() == 1);
         std::vector<std::string> ice;
@@ -453,7 +459,7 @@ class Channel : public t::Wire {
                 tlsCertificate = init.at("labTurnCA").get<std::string>();
 #endif
                 tlsOrigin = url;
-                tls = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate);
+                tls = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate, tlsProxy);
                 initialBridgePort = tls->localPort();
                 url = tls->url();
             } else if (route == 3) {

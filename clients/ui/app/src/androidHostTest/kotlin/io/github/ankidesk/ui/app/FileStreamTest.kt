@@ -171,7 +171,7 @@ class FileStreamTest {
             val pair = FakeFileWebRtcPair()
             val sender =
                 StreamTransfers(
-                    FileTransport(bus.endpoint("send", "recv"), pair.engine(true)) { "send" },
+                    FileTransport(bus.endpoint("send", "recv"), pair.engine(true), localId = { "send" }),
                     disk,
                     sendJournal,
                     scope,
@@ -179,7 +179,7 @@ class FileStreamTest {
                 )
             val receiver =
                 StreamTransfers(
-                    FileTransport(bus.endpoint("recv", "send"), pair.engine(false)) { "recv" },
+                    FileTransport(bus.endpoint("recv", "send"), pair.engine(false), localId = { "recv" }),
                     disk,
                     recvJournal,
                     scope,

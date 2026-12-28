@@ -73,12 +73,22 @@ class Frontend {
     unsigned accountSequence = 0;
     std::atomic_bool done{false}, dirty{true};
     std::thread worker;
+    std::thread proxyWorker;
+    bool proxyTesting = false;
+    unsigned proxyTestSeq = 0;
+    proxy::TestResult proxyTestResult;
+    std::string proxyTestKey, proxySaveNotice;
+    void runProxyTest(proxy::Config draft, bool keepSaved, std::string key, bool isRetry);
+    nlohmann::json proxySnapshotLocked() const;
+    void handleProxyCommand(const nlohmann::json &obj);
     void run();
     std::string snapshot(unsigned serial);
 
   public:
     Frontend(State &, Endpoint, std::filesystem::path);
     ~Frontend();
+    bool proxyActive() const;
+    proxy::WireProxy resolveProxy(std::string_view targetUrl) const;
     std::unique_ptr<SignIn> takeSignIn();
     void signInResult(SignInIssue issue, std::string_view email = {}, unsigned retry = 0);
     void bindIdentity(const std::string &id, const std::string &user, bool migrated = false);

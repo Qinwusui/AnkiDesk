@@ -62,6 +62,7 @@ internal class RemoteSessionController(
     private val scope: CoroutineScope,
     private val clipboardEnabled: Boolean = false,
     private val clipboardAutoSync: () -> Boolean = { false },
+    private val proxyActive: () -> Boolean = { false },
 ) : RemoteControlController {
     private val lifecycle = Mutex()
     private val state = MutableStateFlow(RemoteSessionState())
@@ -488,7 +489,7 @@ internal class RemoteSessionController(
     ): AnkiPeerConnection =
         lifecycle.withLock {
             if (currentRequest !== request || request.attempt !== attempt) throw CancellationException("Superseded session")
-            webrtc.createPeerConnection(iceServers, request.forceRelay).also { peer ->
+            webrtc.createPeerConnection(iceServers, request.forceRelay || proxyActive()).also { peer ->
                 attempt.peer = peer
                 attempt.control = peer.createDataChannel("control", ordered = true)
                 attempt.input = peer.createDataChannel("input", ordered = true)

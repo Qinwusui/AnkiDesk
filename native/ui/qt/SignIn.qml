@@ -32,6 +32,23 @@ Rectangle {
     }
 
     Action {
+        objectName: "loginProxySettings"
+        anchors.right: parent.right; anchors.rightMargin: 62; anchors.top: parent.top; anchors.topMargin: 16
+        z: 2; width: 34; height: 34; iconOnly: true
+        iconName: "settings"; iconSize: 16
+        label: "代理设置"; tipText: (snapshot.proxy && snapshot.proxy.degraded) ? "代理不可用（点击设置）" : (snapshot.proxy && snapshot.proxy.mode !== "direct") ? "代理已启用" : "代理设置"
+        onClicked: if (root.theme) root.theme.proxyDialogOpen = true
+        Rectangle {
+            visible: !!(root.snapshot.proxy && root.snapshot.proxy.mode !== "direct")
+            width: 8; height: 8; radius: 4
+            anchors.right: parent.right; anchors.top: parent.top
+            anchors.rightMargin: 4; anchors.topMargin: 4
+            color: (root.snapshot.proxy && root.snapshot.proxy.degraded)
+                   ? (root.theme ? root.theme.cWarning : "#F59E0B")
+                   : (root.theme ? root.theme.teal : "#14B8A6")
+        }
+    }
+    Action {
         anchors.right: parent.right; anchors.rightMargin: 20; anchors.top: parent.top; anchors.topMargin: 16
         z: 2; width: 34; height: 34; iconOnly: true
         iconName: (root.theme ? root.theme.darkTheme : true) ? "sun" : "moon"; iconSize: 16

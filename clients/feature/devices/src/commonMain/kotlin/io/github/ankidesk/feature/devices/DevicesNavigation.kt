@@ -202,6 +202,10 @@ internal fun DevicesPreferences(
     onOrientationLockChanged: ((String) -> Unit)? = null,
     displayScaleMode: String? = null,
     onDisplayScaleModeChanged: ((String) -> Unit)? = null,
+    proxySummary: String? = null,
+    proxyDegraded: Boolean = false,
+    onOpenProxySettings: (() -> Unit)? = null,
+    onRetryProxy: (() -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         navigation?.invoke()
@@ -284,6 +288,35 @@ internal fun DevicesPreferences(
             }
         }
         TrackpadSensitivityCard(state.trackpadSensitivity, strings, onSensitivityChanged)
+        if (onOpenProxySettings != null) {
+            AnkiCard(Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AnkiIcon(AnkiIconType.Globe, tint = if (proxyDegraded) AnkiTheme.colors.danger else AnkiTheme.colors.primary, size = 18.dp)
+                        AnkiText(strings.text("网络代理", "Network Proxy"), style = AnkiTheme.typography.label)
+                    }
+                    AnkiText(
+                        proxySummary ?: strings.text("直连", "Direct"),
+                        color = if (proxyDegraded) AnkiTheme.colors.danger else AnkiTheme.colors.textSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (proxyDegraded && onRetryProxy != null) {
+                            AnkiButton(
+                                strings.text("重新测试", "Retry"),
+                                onRetryProxy,
+                                variant = AnkiButtonVariant.Secondary,
+                            )
+                        }
+                        AnkiButton(
+                            strings.text("配置代理", "Configure proxy"),
+                            onOpenProxySettings,
+                            variant = AnkiButtonVariant.Secondary,
+                            icon = AnkiIconType.Settings,
+                        )
+                    }
+                }
+            }
+        }
         platformSettings?.invoke()
         AnkiCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {

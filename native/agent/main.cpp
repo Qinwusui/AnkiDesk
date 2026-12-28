@@ -465,6 +465,8 @@ class Presence {
         uint64_t nonce = 0;
         bool expecting = false;
         while (!stopping()) {
+            if (state.proxyReload.load(std::memory_order_relaxed))
+                return;
             auto now = Clock::now();
 #if defined(AD_TEST_ORIGIN) && defined(__APPLE__)
             // Advance only the schedule, never synthesize a token or alter
@@ -743,6 +745,13 @@ class Presence {
                 desktop.closeAll();
                 files.closeAll();
                 link.current = nullptr;
+                if (state.proxyReload.exchange(false)) {
+                    retained = false;
+                    cutoff = {};
+                    backoff = 1;
+                    event("proxy-reloaded");
+                    continue;
+                }
             } catch (const Denied &) {
                 link.current = nullptr;
                 throw;
@@ -750,6 +759,15 @@ class Presence {
                 link.current = nullptr;
                 if (stopping())
                     break;
+                if (state.proxyReload.exchange(false)) {
+                    desktop.closeAll();
+                    files.closeAll();
+                    retained = false;
+                    cutoff = {};
+                    backoff = 1;
+                    event("proxy-reloaded");
+                    continue;
+                }
                 if (cutoff == Clock::time_point{}) {
                     auto grace = 300s;
 #ifdef AD_TEST_ORIGIN
@@ -840,6 +858,8 @@ static int app(int argc, char **argv) {
         cfg.interactive = true;
         cfg.storage = "system";
 #endif
+        cfg.endpoint.proxy =
+            std::make_shared<proxy::Runtime>(fs::current_path(), proxy::loadConfig(fs::current_path()));
         State state;
         state.frontend = !cfg.frontend.empty();
 #ifdef __APPLE__

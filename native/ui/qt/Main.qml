@@ -60,6 +60,7 @@ Window {
     readonly property var modeNames: ["自定义", "智能", "画质优先", "流畅优先"]
 
     property bool settingsOpen: false
+    property bool proxyDialogOpen: false
     property int settingsTab: 0
     property var passwordTarget: null
     property string lastPasswordSid: ""
@@ -393,6 +394,45 @@ Window {
         readonly property var rootController: win
         onLoaded: item.resetFocus()
         source: "qrc:/PasswordPrompt.qml"
+    }
+    Loader {
+        id: proxyDialogLoader; anchors.fill: parent; z: 28
+        active: win.proxyDialogOpen; focus: active
+        readonly property var rootController: win
+        onLoaded: item.resetFocus()
+        source: "qrc:/ProxyDialog.qml"
+    }
+    // Non-blocking degraded proxy banner
+    Rectangle {
+        visible: !!(win.snapshot.proxy && win.snapshot.proxy.degraded) && !win.proxyDialogOpen
+        z: 24
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 10
+        height: 36
+        width: Math.min(parent.width - 140, degradedRow.implicitWidth + 24)
+        radius: 10
+        color: win.cWarningTint
+        border.width: 1
+        border.color: win.cWarning
+        Row {
+            id: degradedRow
+            anchors.centerIn: parent
+            spacing: 10
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: 12; font.weight: Font.DemiBold; color: win.cWarning
+                text: "代理不可用，已临时降级直连"
+            }
+            Action {
+                height: 24; width: 68; label: "重新测试"
+                onClicked: if (typeof bridge.proxyRetry === "function") bridge.proxyRetry()
+            }
+            Action {
+                height: 24; width: 68; label: "代理设置"
+                onClicked: win.proxyDialogOpen = true
+            }
+        }
     }
     Rectangle {
         visible: win.hoverTip !== ""

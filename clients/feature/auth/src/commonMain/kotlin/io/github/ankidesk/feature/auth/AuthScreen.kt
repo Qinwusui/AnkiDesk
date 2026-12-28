@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -53,6 +54,9 @@ fun AuthScreen(
     darkTheme: Boolean,
     onToggleTheme: () -> Unit,
     modifier: Modifier = Modifier,
+    proxyActive: Boolean = false,
+    proxyDegraded: Boolean = false,
+    onOpenProxySettings: (() -> Unit)? = null,
 ) {
     val state by store.state.collectAsState()
     val strings = authStrings(isZh)
@@ -90,7 +94,15 @@ fun AuthScreen(
                     }
                     AnkiText("AnkiDesk", style = AnkiTheme.typography.title)
                 }
-                TopPreferencesBar(isZh, onToggleLanguage, darkTheme, onToggleTheme)
+                TopPreferencesBar(
+                    isZh = isZh,
+                    onToggleLanguage = onToggleLanguage,
+                    darkTheme = darkTheme,
+                    onToggleTheme = onToggleTheme,
+                    proxyActive = proxyActive,
+                    proxyDegraded = proxyDegraded,
+                    onOpenProxySettings = onOpenProxySettings,
+                )
             }
             Spacer(Modifier.height(4.dp))
             AnkiCard(modifier = Modifier.widthIn(max = MAX_CARD_WIDTH).fillMaxWidth()) {
@@ -111,8 +123,30 @@ private fun TopPreferencesBar(
     darkTheme: Boolean,
     onToggleTheme: () -> Unit,
     modifier: Modifier = Modifier,
+    proxyActive: Boolean = false,
+    proxyDegraded: Boolean = false,
+    onOpenProxySettings: (() -> Unit)? = null,
 ) {
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(AnkiTheme.dimens.space)) {
+        if (onOpenProxySettings != null) {
+            Box {
+                AnkiIconButton(
+                    icon = AnkiIconType.Settings,
+                    contentDescription = if (isZh) "代理设置" else "Proxy settings",
+                    onClick = onOpenProxySettings,
+                )
+                if (proxyActive || proxyDegraded) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (proxyDegraded) AnkiTheme.colors.danger else AnkiTheme.colors.primary),
+                    )
+                }
+            }
+        }
         AnkiIconButton(
             icon = AnkiIconType.Globe,
             contentDescription = if (isZh) "EN" else "中文",

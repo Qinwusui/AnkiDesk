@@ -25,6 +25,8 @@ import okio.ByteString.Companion.toByteString
 import io.github.ankidesk.crypto.Ed25519
 import io.github.ankidesk.crypto.Ed25519KeyPair
 import io.github.ankidesk.data.AnkiDataContainer
+import io.github.ankidesk.data.classifyProxyException
+import io.github.ankidesk.domain.session.EffectiveProxy
 import io.github.ankidesk.domain.session.SignalingEvent
 import io.github.ankidesk.domain.session.SignalingKickReason
 import io.github.ankidesk.domain.session.SignalingRejectReason
@@ -53,7 +55,7 @@ private const val SIGNAL_BUFFER_CAP = 64
 
 @Suppress("TooManyFunctions") // SignalingService methods translate named protocol operations.
 class KtorSignalingService(
-    private val httpClient: HttpClient,
+    private val httpClientProvider: () -> HttpClient,
     private val accessProvider: suspend (failedToken: String?) -> Pair<String, String>,
     private val deviceIdentityProvider: suspend () -> Pair<String?, Ed25519KeyPair>,
     private val onPresenceChanged: suspend (deviceId: String, online: Boolean) -> Unit,
@@ -61,12 +63,35 @@ class KtorSignalingService(
     private val parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val onTerminalKick: suspend (Long, () -> Boolean) -> Unit = { _, _ -> },
     private val authenticationEpoch: () -> Long = { 0L },
+    private val reconfigureEvents: Flow<Unit>? = null,
+    private val effectiveProxy: () -> EffectiveProxy = { EffectiveProxy() },
+    private val onProxyFailure: (String) -> Unit = {},
 ) : SignalingService {
+    constructor(
+        httpClient: HttpClient,
+        accessProvider: suspend (failedToken: String?) -> Pair<String, String>,
+        deviceIdentityProvider: suspend () -> Pair<String?, Ed25519KeyPair>,
+        onPresenceChanged: suspend (deviceId: String, online: Boolean) -> Unit,
+        onDeviceListRefresh: suspend () -> Unit,
+        parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        onTerminalKick: suspend (Long, () -> Boolean) -> Unit = { _, _ -> },
+        authenticationEpoch: () -> Long = { 0L },
+    ) : this(
+        httpClientProvider = { httpClient },
+        accessProvider = accessProvider,
+        deviceIdentityProvider = deviceIdentityProvider,
+        onPresenceChanged = onPresenceChanged,
+        onDeviceListRefresh = onDeviceListRefresh,
+        parentScope = parentScope,
+        onTerminalKick = onTerminalKick,
+        authenticationEpoch = authenticationEpoch,
+    )
+
     constructor(
         container: AnkiDataContainer,
         parentScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     ) : this(
-        httpClient = container.httpClient,
+        httpClientProvider = { container.httpClient },
         accessProvider = { failed ->
             if (failed == null) {
                 container.currentAccessOrRefresh()
@@ -80,6 +105,9 @@ class KtorSignalingService(
         parentScope = parentScope,
         onTerminalKick = { epoch, isCurrent -> container.invalidateLocalSession(epoch, isCurrent) },
         authenticationEpoch = { container.currentAuthenticationEpoch },
+        reconfigureEvents = container.proxyManager.reconfigureEvents,
+        effectiveProxy = container.proxyManager::effectiveProxy,
+        onProxyFailure = container.proxyManager::reportRuntimeFailure,
     )
 
     private val connectedState = MutableStateFlow(false)
@@ -88,10 +116,13 @@ class KtorSignalingService(
     private val sendMutex = Mutex()
     private val lifecycleMutex = Mutex()
     private var loopJob: Job? = null
+    private var reconfigureJob: Job? = null
     private var activeSession: WebSocketSession? = null
     private var activeOwner: ConnectionOwner? = null
     private var activeSecure = false
     private var pingNonce = 1L
+    @kotlin.concurrent.Volatile
+    private var forceImmediateReconnect = false
 
     override val connected: StateFlow<Boolean> = connectedState.asStateFlow()
     override val events: Flow<SignalingEvent> = eventsFlow.asSharedFlow()
@@ -104,10 +135,24 @@ class KtorSignalingService(
     override fun start() {
         if (terminalKick.value != null || loopJob?.isActive == true) return
         loopJob = parentScope.launch { runConnectLoop() }
+        if (reconfigureEvents != null && reconfigureJob?.isActive != true) {
+            reconfigureJob =
+                parentScope.launch {
+                    reconfigureEvents.collect {
+                        forceImmediateReconnect = true
+                        val session = activeSession
+                        if (session != null) {
+                            runCatchingNonCancel { session.close(CloseReason(CloseReason.Codes.NORMAL, "proxy-changed")) }
+                        }
+                    }
+                }
+        }
     }
 
     override fun stop() {
         authority.stop()
+        reconfigureJob?.cancel()
+        reconfigureJob = null
         loopJob?.cancel()
         loopJob = null
         connectedState.value = false
@@ -200,41 +245,57 @@ class KtorSignalingService(
                 delay(WAIT_DEVICE_DELAY_MS)
                 continue
             }
+            val usedProxy = effectiveProxy()
             failedToken =
-                runSingleConnection(
-                    ctx =
-                        SignalingConnectionCtx(
-                            httpClient = httpClient,
-                            accessProvider = accessProvider,
-                            onPresenceChanged = onPresenceChanged,
-                            onDeviceListRefresh = onDeviceListRefresh,
-                            parentScope = parentScope,
-                            connectedState = connectedState,
-                            eventsFlow = eventsFlow,
-                            sendMutex = sendMutex,
-                            lifecycleMutex = lifecycleMutex,
-                            getActiveSession = { activeSession },
-                            setActiveSession = { session, secure ->
-                                activeSession = session
-                                activeOwner = if (session == null) null else owner
-                                activeSecure = secure
-                            },
-                            nextPingNonce = { ++pingNonce },
-                            isCurrent = { authority.isCurrent(owner) },
-                            onKicked = { reason ->
-                                if (reason != SignalingKickReason.TokenExpired && authority.kick(owner, reason)) {
-                                    onTerminalKick(owner.authentication) { authority.isCurrent(owner) }
-                                }
-                            },
-                        ),
-                    failedToken = failedToken,
-                    deviceId = deviceId,
-                    keyPair = keyPair,
-                )
+                try {
+                    runSingleConnection(
+                        ctx =
+                            SignalingConnectionCtx(
+                                httpClient = httpClientProvider(),
+                                accessProvider = accessProvider,
+                                onPresenceChanged = onPresenceChanged,
+                                onDeviceListRefresh = onDeviceListRefresh,
+                                parentScope = parentScope,
+                                connectedState = connectedState,
+                                eventsFlow = eventsFlow,
+                                sendMutex = sendMutex,
+                                lifecycleMutex = lifecycleMutex,
+                                getActiveSession = { activeSession },
+                                setActiveSession = { session, secure ->
+                                    activeSession = session
+                                    activeOwner = if (session == null) null else owner
+                                    activeSecure = secure
+                                },
+                                nextPingNonce = { ++pingNonce },
+                                isCurrent = { authority.isCurrent(owner) },
+                                onKicked = { reason ->
+                                    if (reason != SignalingKickReason.TokenExpired && authority.kick(owner, reason)) {
+                                        onTerminalKick(owner.authentication) { authority.isCurrent(owner) }
+                                    }
+                                },
+                            ),
+                        failedToken = failedToken,
+                        deviceId = deviceId,
+                        keyPair = keyPair,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val reason = classifyProxyException(e, usedProxy)
+                    if (reason != null) {
+                        onProxyFailure(reason)
+                        forceImmediateReconnect = true
+                    }
+                    failedToken
+                }
             if (!authority.isCurrent(owner)) return
             connectedState.value = false
             if (terminalKick.value != null) return
-            delay(RECONNECT_DELAY_MS)
+            if (forceImmediateReconnect) {
+                forceImmediateReconnect = false
+            } else {
+                delay(RECONNECT_DELAY_MS)
+            }
         }
     }
 

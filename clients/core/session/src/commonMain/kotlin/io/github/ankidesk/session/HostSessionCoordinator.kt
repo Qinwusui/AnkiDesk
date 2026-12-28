@@ -63,6 +63,7 @@ internal class HostSessionCoordinator(
     private val scope: CoroutineScope,
     private val clipboardEnabled: Boolean = false,
     private val clipboardAutoSync: () -> Boolean = { false },
+    private val proxyActive: () -> Boolean = { false },
     private val controllerBusy: () -> Boolean = { false },
 ) {
     private val access = HostAccessPolicy()
@@ -193,6 +194,19 @@ internal class HostSessionCoordinator(
             refreshReadinessNow()
         }
 
+    suspend fun disconnectActiveSession() =
+        lifecycle.call {
+            val previous = activeSessionId
+            if (previous != null) {
+                try {
+                    cleanupNow(previous)
+                } finally {
+                    sendHostEnd(previous)
+                    refreshReadinessNow()
+                }
+            }
+        }
+
     suspend fun stopAndClear() = lifecycle.call { stopAndClearNow() }
 
     private suspend fun stopAndClearNow() {
@@ -271,7 +285,7 @@ internal class HostSessionCoordinator(
             coroutineScope {
                 val ready = awaitSessionReady(signaling, sessionId)
                 state.accountSecret = ready.accountCredential?.bytes
-                val pc = webrtc.createPeerConnection(ready.iceServers, forceRelay = false).also { peer = it }
+                val pc = webrtc.createPeerConnection(ready.iceServers, forceRelay = proxyActive()).also { peer = it }
                 val peerJob = launch(start = CoroutineStart.UNDISPATCHED) { collectPeerEvents(pc, state, this) }
                 val signalJob =
                     launch(start = CoroutineStart.UNDISPATCHED) {

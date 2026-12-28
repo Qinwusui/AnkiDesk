@@ -1,5 +1,6 @@
 #include "desktop.hpp"
 #include "description_binding.hpp"
+#include "proxy_json.hpp"
 #include "../session/codec_recovery.hpp"
 #include "../session/demand.hpp"
 #include "frontend.hpp"
@@ -434,20 +435,28 @@ void DesktopSession::start(wire::View grant) {
     loopback = !ui.lanTest();
 #endif
     Json ice = Json::array();
-    if (!loopback)
-        for (auto &entry : servers(grant, 1, false))
+    auto tlsIce = servers(grant, 3, loopback);
+    const bool useProxy = ui.proxyActive();
+    if (useProxy && !tlsIce.empty()) {
+        relay = true;
+        ice = std::move(tlsIce);
+    } else {
+        if (!loopback)
+            for (auto &entry : servers(grant, 1, false))
+                ice.push_back(entry);
+        for (auto &entry : servers(grant, 2, loopback))
             ice.push_back(entry);
-    for (auto &entry : servers(grant, 2, loopback))
-        ice.push_back(entry);
 #ifndef AD_TEST_ORIGIN
-    if (!loopback)
-        for (auto &entry : servers(grant, 3, false))
-            ice.push_back(entry);
-#else
-    const bool routeProbe = !relay && peerDesktop && (loopback || (ui.lanTest() && inputProbe)) &&
+        if (!loopback)
+            for (auto &entry : tlsIce)
+                ice.push_back(entry);
+#endif
+    }
+#ifdef AD_TEST_ORIGIN
+    const bool routeProbe = !relay && !useProxy && peerDesktop && (loopback || (ui.lanTest() && inputProbe)) &&
                             std::filesystem::is_regular_file("route-probe");
     const bool tlsProbe = routeProbe && std::filesystem::is_regular_file("route-probe-tls");
-    const bool mixed = loopback && !relay && !routeProbe && peerDesktop &&
+    const bool mixed = loopback && !relay && !useProxy && !routeProbe && peerDesktop &&
                        std::filesystem::is_regular_file("mixed-lab-ice");
     if (mixed) {
         auto secure = servers(grant, 3, true);
@@ -474,7 +483,7 @@ void DesktopSession::start(wire::View grant) {
     }
     if (mixed)
         init["mixedLabIce"] = true;
-    if (forceTls || tlsProbe || mixed)
+    if (forceTls || tlsProbe || mixed || (useProxy && relay))
         init["labTurnCA"] = std::filesystem::absolute("ca.pem").string();
 #endif
     init["mobile"] = peerMobile;
@@ -517,8 +526,24 @@ void DesktopSession::start(wire::View grant) {
 }
 void DesktopSession::launch(Json &init) {
     auth::require(!worker && peerAllowed());
+    if (init.contains("ice") && init["ice"].is_array() && !init["ice"].empty()) {
+        const auto &last = init["ice"].back();
+        if (last.is_object() && last.contains("url") && last["url"].is_string()) {
+            const auto &url = last["url"].get_ref<const std::string &>();
+            if (url.starts_with("turns:")) {
+                const auto q = url.find('?');
+                const std::string target = "https://" + url.substr(6, q == std::string::npos ? std::string::npos : q - 6);
+                auto wp = ui.resolveProxy(target);
+                if (wp.active())
+                    init["proxy"] = proxy::toJson(wp);
+            }
+        }
+    }
     worker = std::make_unique<Child>(executableDirectory(), host ? ChildKind::host : ChildKind::viewer);
-    worker->send(init.dump());
+    std::string wire = init.dump();
+    worker->send(wire);
+    proxy::wipeString(wire);
+    proxy::wipeJsonPassword(init);
     std::cout << (host ? "host-worker " : "viewer-worker ") << worker->id() << std::endl;
 }
 void DesktopSession::prove(const Json &msg) {

@@ -255,6 +255,13 @@ Canvas {
         case "info":
             circ(12, 12, 8.4, false); seg(12, 11.2, 12, 16.2); circ(12, 8.1, 0.7, true)
             break
+        case "globe":
+            circ(12, 12, 8.5, false)
+            seg(3.5, 12, 20.5, 12)
+            ctx.beginPath()
+            ctx.moveTo(12, 3.5); ctx.quadraticCurveTo(16.8, 12, 12, 20.5)
+            ctx.quadraticCurveTo(7.2, 12, 12, 3.5); ctx.stroke()
+            break
         }
     }
 }
