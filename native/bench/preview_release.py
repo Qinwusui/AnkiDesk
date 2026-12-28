@@ -1,8 +1,8 @@
 """Build inputs for the native preview, never read from the user's installation."""
-VERSION = '0.2.17'
-BUILD = '18'
-PREDECESSOR = '0.2.16'
-# This is the first community build. Fail closed on replacement of any older installation.
+VERSION = '0.2.18'
+BUILD = '19'
+PREDECESSOR = '0.2.17'
+# Fail closed until an exact community predecessor has been verified.
 # Set these to verified community package digests before the next offline upgrade.
 MAC_BASE = '0' * 64
 WIN_BASE = '0' * 64
