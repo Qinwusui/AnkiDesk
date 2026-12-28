@@ -892,7 +892,7 @@
         auto item = ad::input::shortcut(target, j);
         if (!item)
             continue;
-        if (shortcutMenu.numberOfItems > 1 && (j == 3 || j == 8))
+        if (shortcutMenu.numberOfItems > 1 && (j == 3 || j == 8 || j == 12))
             [shortcutMenu.menu addItem:NSMenuItem.separatorItem];
         NSString *name = [NSString stringWithUTF8String:item->label];
         if (item->edit)

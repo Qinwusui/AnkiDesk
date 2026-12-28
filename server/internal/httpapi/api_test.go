@@ -12,17 +12,31 @@ import (
 	"time"
 
 	"github.com/Qinwusui/AnkiDesk/server/internal/account"
+	"github.com/Qinwusui/AnkiDesk/server/internal/captcha"
 	"github.com/Qinwusui/AnkiDesk/server/internal/device"
 )
 
 type stubAccountService struct {
-	authedUser account.User
-	authErr    error
-	loginRes   account.Tokens
-	loginErr   error
+	authedUser  account.User
+	authErr     error
+	registerErr error
+	deleteErr   error
+	loginRes    account.Tokens
+	loginErr    error
 }
 
-func (s *stubAccountService) Register(context.Context, account.RegisterInput) error { return nil }
+func (s *stubAccountService) RequestDeletion(context.Context, string, string, string, netip.Addr) error {
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	return s.authErr
+}
+func (s *stubAccountService) ConfirmDeletion(context.Context, string, string, netip.Addr) error {
+	return s.authErr
+}
+func (s *stubAccountService) Register(context.Context, account.RegisterInput) error {
+	return s.registerErr
+}
 func (s *stubAccountService) VerifyEmail(context.Context, string, string, netip.Addr) (account.Tokens, error) {
 	return s.loginRes, s.loginErr
 }
@@ -193,5 +207,133 @@ func TestAuthenticatedDeviceRoutesAndErrors(t *testing.T) {
 	var rotated device.View
 	if recRot.Code != http.StatusOK || json.Unmarshal(recRot.Body.Bytes(), &rotated) != nil || rotated.ConnectCode != "987654321" || dev.rotated != "dev-1" {
 		t.Fatalf("POST rotate = %d rotated=%q view=%+v body=%s", recRot.Code, dev.rotated, rotated, recRot.Body.String())
+	}
+}
+
+func TestRegisterAlreadyRegisteredReturnsConflict(t *testing.T) {
+	acct := &stubAccountService{registerErr: account.ErrEmailAlreadyRegistered}
+	h := NewRouter(Deps{Logger: quiet(), Accounts: acct, Devices: &stubDeviceService{}})
+
+	body := bytes.NewBufferString(`{"email":"existing@example.com","password":"password123","locale":"zh-CN"}`)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/auth/register", body)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST /v1/auth/register = %d, want 409, body=%s", rec.Code, rec.Body.String())
+	}
+	var resp errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid error JSON: %v (%s)", err, rec.Body.String())
+	}
+	if resp.Error.Code != "email_already_registered" {
+		t.Fatalf("error.code = %q, want %q", resp.Error.Code, "email_already_registered")
+	}
+}
+
+func TestDeletionRequiresJSONAndExplicitConfirmation(t *testing.T) {
+	r := NewRouter(Deps{Accounts: &stubAccountService{}})
+	for _, tt := range []struct {
+		path, content, body string
+		status              int
+	}{
+		{"request", "text/plain", "{}", 400}, {"request?email=x", "application/json", "{}", 400},
+		{"request", "application/json", `{"email":"test@example.com","password":"test"}`, 204},
+		{"confirm", "application/json", `{"token":"ignored"}`, 400}, {"confirm", "application/json", `{"confirm":true}`, 204},
+	} {
+		req := httptest.NewRequest("POST", "/v1/account/deletion/"+tt.path, strings.NewReader(tt.body))
+		req.Header.Set("Content-Type", tt.content)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tt.status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%v got %d", tt, w.Code)
+		}
+		if tt.path == "request" && tt.status == 204 && w.Header().Get("X-Cooldown-Seconds") != "60" {
+			t.Errorf("missing X-Cooldown-Seconds: 60 on deletion request, got %q", w.Header().Get("X-Cooldown-Seconds"))
+		}
+	}
+}
+
+type stubCaptchaService struct {
+	issueRes  captcha.Challenge
+	issueErr  error
+	verifyRes captcha.Pass
+	verifyErr error
+}
+
+func (s *stubCaptchaService) Issue(context.Context, string, netip.Addr) (captcha.Challenge, error) {
+	return s.issueRes, s.issueErr
+}
+func (s *stubCaptchaService) Verify(context.Context, captcha.VerifyInput, netip.Addr) (captcha.Pass, error) {
+	return s.verifyRes, s.verifyErr
+}
+
+func TestCaptchaRoutesAndCooldownResponses(t *testing.T) {
+	capSvc := &stubCaptchaService{
+		issueRes: captcha.Challenge{
+			ChallengeID: "ch-1",
+			Width:       captcha.Width,
+			Height:      captcha.Height,
+			PieceSize:   captcha.PieceSize,
+			Y:           32,
+			BgPNG:       "AA==",
+			PiecePNG:    "AA==",
+			ExpiresIn:   120,
+		},
+		verifyRes: captcha.Pass{CaptchaToken: "tok-1", ExpiresIn: 180},
+	}
+	acct := &stubAccountService{}
+	r := NewRouter(Deps{Logger: quiet(), Accounts: acct, Captcha: capSvc})
+
+	// Challenge OK
+	req := httptest.NewRequest(http.MethodPost, "/v1/captcha/challenge", strings.NewReader(`{"purpose":"register"}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("challenge = %d cache=%q body=%s", w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+	}
+
+	// Verify OK
+	reqV := httptest.NewRequest(http.MethodPost, "/v1/captcha/verify", strings.NewReader(`{"challenge_id":"ch-1","x":120,"duration_ms":420,"trail":[[0,0,0],[30,1,80],[70,0,180],[100,-1,300],[120,0,420]]}`))
+	wV := httptest.NewRecorder()
+	r.ServeHTTP(wV, reqV)
+	if wV.Code != http.StatusOK || !strings.Contains(wV.Body.String(), `"captcha_token":"tok-1"`) {
+		t.Fatalf("verify ok = %d body=%s", wV.Code, wV.Body.String())
+	}
+
+	// Verify Fail
+	capSvc.verifyErr = captcha.ErrFailed
+	reqF := httptest.NewRequest(http.MethodPost, "/v1/captcha/verify", strings.NewReader(`{"challenge_id":"ch-1","x":10,"duration_ms":420,"trail":[]}`))
+	wF := httptest.NewRecorder()
+	r.ServeHTTP(wF, reqF)
+	if wF.Code != http.StatusBadRequest || !strings.Contains(wF.Body.String(), `"captcha_failed"`) {
+		t.Fatalf("verify fail = %d body=%s", wF.Code, wF.Body.String())
+	}
+
+	// Register returns cooldown_seconds: 60
+	reqReg := httptest.NewRequest(http.MethodPost, "/v1/auth/register", strings.NewReader(`{"email":"new@example.com","password":"password123","captcha_token":"tok-1"}`))
+	wReg := httptest.NewRecorder()
+	r.ServeHTTP(wReg, reqReg)
+	if wReg.Code != http.StatusAccepted || !strings.Contains(wReg.Body.String(), `"cooldown_seconds":60`) {
+		t.Fatalf("register ok = %d body=%s", wReg.Code, wReg.Body.String())
+	}
+
+	// Register missing captcha returns 400 captcha_required
+	acct.registerErr = account.ErrCaptchaRequired
+	reqReg2 := httptest.NewRequest(http.MethodPost, "/v1/auth/register", strings.NewReader(`{"email":"new@example.com","password":"password123"}`))
+	wReg2 := httptest.NewRecorder()
+	r.ServeHTTP(wReg2, reqReg2)
+	if wReg2.Code != http.StatusBadRequest || !strings.Contains(wReg2.Body.String(), `"captcha_required"`) {
+		t.Fatalf("register captcha_required = %d body=%s", wReg2.Code, wReg2.Body.String())
+	}
+
+	// Deletion request on cooldown returns 429 with Retry-After
+	acct.deleteErr = &account.RateLimitError{RetryAfter: 42 * time.Second}
+	reqDel := httptest.NewRequest(http.MethodPost, "/v1/account/deletion/request", strings.NewReader(`{"email":"test@example.com","password":"password123"}`))
+	reqDel.Header.Set("Content-Type", "application/json")
+	wDel := httptest.NewRecorder()
+	r.ServeHTTP(wDel, reqDel)
+	if wDel.Code != http.StatusTooManyRequests || wDel.Header().Get("Retry-After") != "42" {
+		t.Fatalf("deletion cooldown = %d retry-after=%q body=%s", wDel.Code, wDel.Header().Get("Retry-After"), wDel.Body.String())
 	}
 }

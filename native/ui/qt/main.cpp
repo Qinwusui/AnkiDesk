@@ -82,12 +82,12 @@ class Bridge final : public QObject {
         if (n < 0 && (errno == EINTR || errno == EAGAIN))
             return;
 #endif
-        if (n <= 0 || input.size() + n > 32768)
+        if (n <= 0 || input.size() + n > 131072)
             return QCoreApplication::quit();
         input.append(bytes, n);
         std::fill_n(bytes, n, 0);
         if (!input.endsWith('\n')) {
-            if (input.size() >= 32768)
+            if (input.size() >= 131072)
                 return QCoreApplication::quit();
 #ifdef Q_OS_WIN
             timer.start(3);
@@ -167,12 +167,17 @@ class Bridge final : public QObject {
         applied = clock.elapsed();
         submitted.store(id);
         if (message.value("focus").toBool() || !window->isVisible()) {
+            const bool wasVisible = window->isVisible();
             if (window->visibility() == QWindow::Minimized)
                 window->showNormal();
             else
                 window->show();
             window->raise();
             window->requestActivate();
+#ifdef Q_OS_WIN
+            if (!wasVisible && windowFrame)
+                windowFrame->syncFrame();
+#endif
         }
         // An occluded window may not swap until it becomes visible again.
         // Acknowledge the applied model separately; only an actual swap can
@@ -287,6 +292,22 @@ class Bridge final : public QObject {
               {"keepSavedPassword", keepSavedPassword}});
     }
     Q_INVOKABLE void proxyRetry() { send({{"v", 1}, {"op", "proxy-retry"}}); }
+    Q_INVOKABLE void captchaChallenge() { send({{"v", 1}, {"op", "captcha-challenge"}}); }
+    Q_INVOKABLE void captchaVerify(const QString &id, int x, int durationMs, const QVariantList &trail) {
+        QJsonArray arr;
+        for (const auto &pt : trail) {
+            const auto row = pt.toList();
+            if (row.size() == 3)
+                arr.append(QJsonArray{row[0].toInt(), row[1].toInt(), row[2].toInt()});
+        }
+        send({{"v", 1},
+              {"op", "captcha-verify"},
+              {"challenge_id", id},
+              {"x", x},
+              {"duration_ms", durationMs},
+              {"trail", arr}});
+    }
+    Q_INVOKABLE void captchaDismiss() { send({{"v", 1}, {"op", "captcha-dismiss"}}); }
     Q_INVOKABLE void backgroundRate(QString sid, QString peer, int fps) {
         if (fps == 5 || fps == 10 || fps == 15 || fps == 30)
             send({{"v", 1}, {"op", "background-fps"}, {"sid", sid}, {"peer", peer}, {"fps", fps}});
@@ -480,6 +501,11 @@ class Bridge final : public QObject {
     Q_INVOKABLE void requestLoginItem(const QString &owner, const QString &shown) {
         if (window->isActive() && !owner.isEmpty())
             send({{"v", 1}, {"op", "login-item-dialog"}, {"owner", owner}, {"shown", shown}});
+    }
+    Q_INVOKABLE void requestServiceAction(const QString &owner, const QString &action) {
+        if (window->isActive() && (action == "refresh" || action == "install" || action == "uninstall" ||
+                                   action == "update"))
+            send({{"v", 1}, {"op", "service-action"}, {"owner", owner}, {"action", action}});
     }
     Q_INVOKABLE void toggleSessionClipboard(const QString &sid, const QString &peer, bool enabled) {
         if (!sid.isEmpty())
@@ -727,7 +753,6 @@ int main(int argc, char **argv) {
 #endif
     QGuiApplication app(argc, argv);
     auto gui = started.elapsed();
-    app.setOrganizationName("io.github.ankidesk");
     app.setApplicationName("AnkiDesk");
     Bridge bridge;
     QQmlApplicationEngine engine;

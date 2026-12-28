@@ -70,10 +70,27 @@ class Frontend {
     void closeWindow();
     SignInIssue accountIssue = SignInIssue::none;
     Clock::time_point retryAfter{};
+    Clock::time_point registerCooldownUntil{};
     unsigned accountSequence = 0;
     std::atomic_bool done{false}, dirty{true};
     std::thread worker;
     std::thread proxyWorker;
+    std::thread captchaWorker;
+#ifdef _WIN32
+    std::thread serviceWorker;
+    bool servicePending = false;
+    std::string serviceError;
+    void handleServiceAction(const nlohmann::json &obj, void *serverPtr);
+#endif
+    bool captchaLoading = false;
+    unsigned captchaSeq = 0, captchaVerifiedSeq = 0;
+    std::string captchaId, captchaBgPng, captchaPiecePng, captchaError, verifiedCaptchaToken;
+    int captchaWidth = 300, captchaHeight = 150, captchaPieceSize = 48, captchaY = 0;
+    void startCaptchaChallenge(std::string keepError = {});
+    void startCaptchaVerify(const nlohmann::json &obj);
+    void clearCaptchaLocked();
+    nlohmann::json captchaSnapshotLocked() const;
+    void handleCaptchaCommand(const nlohmann::json &obj);
     bool proxyTesting = false;
     unsigned proxyTestSeq = 0;
     proxy::TestResult proxyTestResult;
@@ -89,6 +106,9 @@ class Frontend {
     ~Frontend();
     bool proxyActive() const;
     proxy::WireProxy resolveProxy(std::string_view targetUrl) const;
+    bool serviceMode() const { return state.serviceMode; }
+    uint32_t uiSessionId() const { return state.uiSessionId.load(); }
+    std::function<bool(const std::filesystem::path &)> exportHandoff;
     std::unique_ptr<SignIn> takeSignIn();
     void signInResult(SignInIssue issue, std::string_view email = {}, unsigned retry = 0);
     void bindIdentity(const std::string &id, const std::string &user, bool migrated = false);

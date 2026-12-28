@@ -48,6 +48,12 @@ VIAddVersionKey "LegalCopyright" "AnkiDesk"
 !define MUI_WELCOMEPAGE_TEXT "${SIGNING_NOTICE}将安装在当前用户的 Programs 目录，不会迁移账号或自动启动。$\r$\n$\r$\n升级或还原前请先退出程序。只有受支持且文件完整的版本可以升级。卸载保留配置；如需清除登录状态，请先在应用中注销。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+!ifndef TEST_SANDBOX
+  !define MUI_FINISHPAGE_RUN
+  !define MUI_FINISHPAGE_RUN_NOTCHECKED
+  !define MUI_FINISHPAGE_RUN_TEXT "安装并启用无人值守系统服务（开机在线、支持锁屏与 UAC 远控，需要管理员权限）"
+  !define MUI_FINISHPAGE_RUN_FUNCTION InstallUnattendedService
+!endif
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -136,6 +142,12 @@ Function un.RemoveLoginItem
     Abort "无法移除登录启动快捷方式。请检查权限后重试。"
 FunctionEnd
 
+!ifndef TEST_SANDBOX
+Function InstallUnattendedService
+  ExecShell "runas" "$INSTDIR\AnkiDesk.exe" "--install-service"
+FunctionEnd
+!endif
+
 Section "Uninstall"
   !insertmacro CheckDirectory "${ROOT}"
   !insertmacro CheckDirectory "$INSTDIR"
@@ -144,6 +156,20 @@ Section "Uninstall"
   FileRead $0 $1
   FileClose $0
   StrCmp $1 "io.github.ankidesk.desktop/${SETUP_VERSION}" +1 unsafe
+!ifndef TEST_SANDBOX
+  ; If the unattended system service is registered, elevate its removal first.
+  System::Call 'advapi32::OpenSCManagerW(p 0, p 0, i 1) p.r0'
+  IntCmp $0 0 svc_check_done
+  System::Call 'advapi32::OpenServiceW(p r0, w "AnkiDeskService", i 4) p.r1'
+  IntCmp $1 0 svc_not_found
+  System::Call 'advapi32::CloseServiceHandle(p r1)'
+  System::Call 'advapi32::CloseServiceHandle(p r0)'
+  ExecShellWait "runas" "$INSTDIR\AnkiDesk.exe" "--uninstall-service"
+  Goto svc_check_done
+  svc_not_found:
+  System::Call 'advapi32::CloseServiceHandle(p r0)'
+  svc_check_done:
+!endif
   !insertmacro PrepareGuard
   !include "${BUILD}/uninstall.nsh"
   ; An unrecognized or busy rollback copy must never be removed.

@@ -26,9 +26,11 @@ import io.github.ankidesk.domain.auth.LoginUseCase
 import io.github.ankidesk.domain.auth.LogoutUseCase
 import io.github.ankidesk.domain.auth.ObserveSessionUseCase
 import io.github.ankidesk.domain.auth.RegisterAccountUseCase
+import io.github.ankidesk.domain.auth.RequestSliderCaptchaUseCase
 import io.github.ankidesk.domain.auth.SessionState
 import io.github.ankidesk.domain.auth.UpdateServerUrlUseCase
 import io.github.ankidesk.domain.auth.VerifyEmailUseCase
+import io.github.ankidesk.domain.auth.VerifySliderCaptchaUseCase
 import io.github.ankidesk.domain.device.DeviceRepository
 import io.github.ankidesk.domain.device.EnsureCurrentDeviceUseCase
 import io.github.ankidesk.domain.device.HeartbeatDeviceUseCase
@@ -99,6 +101,8 @@ class AnkiAppGraph internal constructor(
     private val koin = koinApp.koin
     val observeSession: ObserveSessionUseCase get() = koin.get()
     val registerAccount: RegisterAccountUseCase get() = koin.get()
+    val requestSliderCaptcha: RequestSliderCaptchaUseCase get() = koin.get()
+    val verifySliderCaptcha: VerifySliderCaptchaUseCase get() = koin.get()
     val verifyEmail: VerifyEmailUseCase get() = koin.get()
     val login: LoginUseCase get() = koin.get()
     val logout: LogoutUseCase get() = koin.get()
@@ -341,6 +345,8 @@ fun createAnkiAppGraph(
                     single<HostAgentController> { hostController }
                     factory { ObserveSessionUseCase(get()) }
                     factory { RegisterAccountUseCase(get()) }
+                    factory { RequestSliderCaptchaUseCase(get()) }
+                    factory { VerifySliderCaptchaUseCase(get()) }
                     factory { VerifyEmailUseCase(get()) }
                     factory { LoginUseCase(get()) }
                     factory { LogoutUseCase(get()) }

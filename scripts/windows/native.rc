@@ -1,7 +1,7 @@
 1 ICON "../scripts/windows/AnkiDesk.ico"
 1 VERSIONINFO
-FILEVERSION 0,2,15,0
-PRODUCTVERSION 0,2,15,0
+FILEVERSION 0,2,17,0
+PRODUCTVERSION 0,2,17,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -11,11 +11,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "AnkiDesk\0"
       VALUE "FileDescription", "AnkiDesk\0"
-      VALUE "FileVersion", "0.2.15\0"
+      VALUE "FileVersion", "0.2.17\0"
       VALUE "InternalName", "AnkiDesk\0"
       VALUE "OriginalFilename", "AnkiDesk.exe\0"
       VALUE "ProductName", "AnkiDesk\0"
-      VALUE "ProductVersion", "0.2.15\0"
+      VALUE "ProductVersion", "0.2.17\0"
     END
   END
   BLOCK "VarFileInfo"

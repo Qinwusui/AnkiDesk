@@ -29,6 +29,10 @@ inline void checkAccountStatus(std::string_view path, long status, const std::st
     const auto &code = err.at("code");
     if (login && status == 403 && code == "email_not_verified")
         throw SignInRejection(SignInIssue::verification);
+    if (registration && status == 409 && code == "email_already_registered")
+        throw SignInRejection(SignInIssue::emailRegistered);
+    if (registration && status == 400 && code == "captcha_required")
+        throw SignInRejection(SignInIssue::captchaRequired);
     if (login && status == 401 && code == "invalid_credentials")
         throw SignInRejection(SignInIssue::credentials);
     if (verification && status == 400 && code == "invalid_code")

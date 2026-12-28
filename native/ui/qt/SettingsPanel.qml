@@ -17,10 +17,16 @@ Rectangle {
     readonly property string loginStatus: win.snapshot.loginItem || "unavailable"
     readonly property bool loginBlocked: win.hosting || !!win.snapshot.loginItemBlocked
     readonly property bool loginPending: !!win.snapshot.loginItemPending
+    readonly property bool serviceMode: !!win.snapshot.serviceMode
+    readonly property string serviceStatus: win.snapshot.serviceStatus || "unavailable"
+    readonly property bool servicePending: !!win.snapshot.servicePending
+    readonly property string serviceError: win.snapshot.serviceError || ""
 
     function refreshLoginItem() {
-        if (win.settingsTab === 2 && win.snapshot.loginItem && !loginPending)
+        if (win.settingsTab === 2 && win.snapshot.loginItem && !panel.serviceMode && !loginPending)
             bridge.requestLoginItem(win.localId, "refresh")
+        if (win.settingsTab === 2 && Qt.platform.os === "windows" && !win.snapshot.lab && !servicePending)
+            bridge.requestServiceAction(win.localId, "refresh")
     }
     Connections {
         target: panel.win
@@ -57,7 +63,7 @@ Rectangle {
     Rectangle {
         anchors.centerIn: parent
         width: Math.min(parent.width - 36, 636)
-        height: Math.min(parent.height - 24, 448)
+        height: Math.min(parent.height - 24, 468)
         radius: 16
         color: win.cSurface
         border.width: 1
@@ -237,9 +243,9 @@ Rectangle {
         Item {
             x: 24; y: 98; width: parent.width - 48; height: parent.height - 154
             visible: win.settingsTab === 2
-            Label { x: 0; y: 4; font.pixelSize: 12; font.weight: Font.DemiBold; color: win.ink; text: "默认接收目录" }
+            Label { x: 0; y: 0; font.pixelSize: 12; font.weight: Font.DemiBold; color: win.ink; text: "默认接收目录" }
             Rectangle {
-                x: 0; y: 28; width: parent.width - 116; height: 36; radius: 8; color: win.cInput; border.width: 1; border.color: win.cBorder
+                x: 0; y: 22; width: parent.width - 116; height: 36; radius: 8; color: win.cInput; border.width: 1; border.color: win.cBorder
                 Label {
                     objectName: "downloadDirLabel"
                     x: 12; width: parent.width - 24; height: parent.height; font.pixelSize: 12; color: win.ink
@@ -247,7 +253,7 @@ Rectangle {
                 }
             }
             Row {
-                anchors.right: parent.right; y: 28; spacing: 6
+                anchors.right: parent.right; y: 22; spacing: 6
                 Action {
                     objectName: "chooseDownloadDir"; height: 36; width: 34; iconOnly: true; iconName: "pencil"; iconSize: 15
                     label: "更改目录"; tipText: "更改目录"
@@ -271,34 +277,135 @@ Rectangle {
                     owner: win.localId; receipt: win.snapshot.downloadDirSave || null; valid: true
                 }
             }
-            Label { x: 0; y: 80; font.pixelSize: 12; font.weight: Font.DemiBold; color: win.ink; text: "传输限速（KiB/s，0 为不限速）" }
+            Label { x: 0; y: 68; font.pixelSize: 12; font.weight: Font.DemiBold; color: win.ink; text: "传输限速（KiB/s，0 为不限速）" }
             Row {
-                x: 0; y: 106; spacing: 12
+                x: 0; y: 90; spacing: 12
                 LimitField { id: uploadLimit; title: "总上传限速"; minValue: 20; maxValue: 1048576; allowZero: true; width: 256; input.objectName: "uploadLimit" }
                 LimitField { id: downloadLimit; title: "总下载限速"; minValue: 20; maxValue: 1048576; allowZero: true; width: 256; input.objectName: "downloadLimit" }
             }
             Label {
-                x: 0; y: 152; width: parent.width; font.pixelSize: 11; color: win.muted
+                x: 0; y: 132; width: parent.width; font.pixelSize: 11; color: win.muted
                 text: "收到文件时自动保存到默认目录，同名自动重命名且保留至少 2 GiB 可用空间。"
                 wrapMode: Text.WordWrap; elide: Text.ElideNone
             }
-            Action {
-                objectName: "loginItemToggle"; x: 0; y: 184; width: 162; height: 32
-                filled: panel.loginStatus === "on"
-                label: panel.loginPending ? "请确认…" : panel.loginStatus === "approval" ? "开机自启 · 去批准" :
-                       panel.loginStatus === "on" ? "开机自启 · 已开启" : panel.loginStatus === "off" ? "开机自启 · 已关闭" : "开机自启 · 不可用"
-                enabled: !panel.loginBlocked && !panel.loginPending && ["on", "off", "approval"].includes(panel.loginStatus)
-                opacity: enabled ? 1 : 0.6
-                onClicked: if (enabled) bridge.requestLoginItem(win.localId, panel.loginStatus)
-            }
-            Label {
-                x: 174; y: 184; width: parent.width - 174; height: 34; font.pixelSize: 11; color: win.muted
-                wrapMode: Text.WordWrap; elide: Text.ElideNone
-                text: panel.loginBlocked ? "被控期间无法更改，请先结束共享。" :
-                      panel.loginStatus === "not-installed" ? (Qt.platform.os === "osx" ? "请先移至「应用程序」文件夹。" : "请先使用安装程序安装。") :
-                      panel.loginStatus === "conflict" ? "已存在其他启动项，未覆盖。" :
-                      panel.loginStatus === "approval" ? "请在系统设置中批准登录项。" :
-                      panel.loginStatus === "unavailable" ? "暂时无法读取系统启动设置。" : "登录系统后在后台启动，不自动打开主窗口。"
+            Rectangle {
+                objectName: "systemSettingsCard"
+                x: 0; y: 156; width: parent.width
+                height: windowsServiceRow.visible ? 124 : 66
+                radius: 12; color: win.cInput; border.width: 1; border.color: win.cBorder
+
+                Item {
+                    x: 0; y: 0; width: parent.width
+                    height: windowsServiceRow.visible ? 62 : 66
+                    Column {
+                        x: 16; anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - (loginApprovalBtn.visible ? 168 : 92); spacing: 3
+                        Row {
+                            spacing: 8
+                            Label { text: "开机自启"; font.pixelSize: 13; font.weight: Font.DemiBold; color: win.ink; anchors.verticalCenter: parent.verticalCenter }
+                            Rectangle {
+                                visible: panel.serviceMode || panel.loginPending || panel.loginStatus === "approval"
+                                height: 18; radius: 5; width: loginPill.implicitWidth + 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: panel.serviceMode ? win.cAccentTint : panel.loginPending ? win.cSurface : win.cWarningTint
+                                border.width: 1
+                                border.color: panel.serviceMode ? win.cAccentBorder : panel.loginPending ? win.cBorder : win.cWarning
+                                Label {
+                                    id: loginPill; anchors.centerIn: parent; font.pixelSize: 10; font.weight: Font.DemiBold
+                                    color: panel.serviceMode ? win.teal : panel.loginPending ? win.muted : win.cWarning
+                                    text: panel.serviceMode ? "服务接管" : panel.loginPending ? "更新中…" : "待批准"
+                                }
+                            }
+                        }
+                        Label {
+                            width: parent.width; font.pixelSize: 11
+                            color: panel.loginStatus === "conflict" ? win.cWarning : win.muted
+                            elide: Text.ElideRight
+                            text: panel.serviceMode ? "已由无人值守系统服务接管开机自启。" :
+                                  panel.loginBlocked ? "被控期间无法更改，请先结束共享。" :
+                                  panel.loginStatus === "not-installed" ? (Qt.platform.os === "osx" ? "请先将应用移至「应用程序」文件夹。" : "请先使用安装程序安装后再开启。") :
+                                  panel.loginStatus === "conflict" ? "启动项存在冲突，未自动覆盖。" :
+                                  panel.loginStatus === "approval" ? "请在系统设置 → 登录项中批准 AnkiDesk。" :
+                                  panel.loginStatus === "unavailable" ? "暂时无法读取系统启动设置。" : "登录系统后静默启动到后台，不自动打开主窗口。"
+                        }
+                    }
+                    Row {
+                        anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter; spacing: 10
+                        Action {
+                            id: loginApprovalBtn; objectName: "loginItemApproval"
+                            visible: panel.loginStatus === "approval" && !panel.serviceMode && !panel.loginBlocked && !panel.loginPending
+                            width: 64; height: 26; activeTint: true; label: "去批准"
+                            anchors.verticalCenter: parent.verticalCenter
+                            onClicked: bridge.requestLoginItem(win.localId, "approval")
+                        }
+                        Action {
+                            objectName: "loginItemToggle"
+                            width: 44; height: 24; radius: 12; iconOnly: true
+                            anchors.verticalCenter: parent.verticalCenter
+                            filled: panel.loginStatus === "on"
+                            border.width: activeFocus ? 2 : 1
+                            border.color: activeFocus ? win.teal : ((panel.loginStatus === "on" || panel.serviceMode) ? win.teal : win.cBorderStrong)
+                            color: (panel.loginStatus === "on" || panel.serviceMode) ? win.teal : win.cSwitchOff
+                            enabled: !panel.serviceMode && !panel.loginBlocked && !panel.loginPending && ["on", "off", "approval"].includes(panel.loginStatus)
+                            opacity: enabled ? 1 : 0.52
+                            label: panel.loginPending ? "正在更新开机自启…" :
+                                   panel.loginStatus === "approval" ? "开机自启：去系统设置批准" :
+                                   (panel.loginStatus === "on" || panel.serviceMode) ? "开机自启：已开启" :
+                                   panel.loginStatus === "off" ? "开机自启：已关闭" : "开机自启：不可用"
+                            tipText: label
+                            Rectangle {
+                                width: 18; height: 18; radius: 9
+                                y: 3
+                                x: (panel.loginStatus === "on" || panel.serviceMode) ? parent.width - 21 : 3
+                                color: "#FFFFFF"
+                                Behavior on x { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            }
+                            onClicked: if (enabled) bridge.requestLoginItem(win.localId, panel.loginStatus)
+                        }
+                    }
+                }
+
+                Rectangle { x: 16; y: 62; width: parent.width - 32; height: 1; color: win.cBorder; visible: windowsServiceRow.visible }
+
+                Item {
+                    id: windowsServiceRow
+                    objectName: "windowsServiceRow"
+                    visible: Qt.platform.os === "windows" && !win.snapshot.lab
+                    x: 0; y: 63; width: parent.width; height: 61
+                    Column {
+                        x: 16; anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 156; spacing: 3
+                        Label { text: "无人值守系统服务"; font.pixelSize: 13; font.weight: Font.DemiBold; color: win.ink }
+                        Label {
+                            width: parent.width; font.pixelSize: 11
+                            color: panel.serviceError ? win.danger : win.muted
+                            elide: Text.ElideRight
+                            text: panel.serviceError ? panel.serviceError :
+                                  panel.serviceStatus === "running" ? "系统服务运行中（支持开机在线、锁屏、UAC 与 Ctrl+Alt+Del）。" :
+                                  panel.serviceStatus === "outdated" ? "系统服务版本与当前程序不一致，建议同步更新。" :
+                                  panel.serviceStatus === "stopped" ? "系统服务已安装但未运行，点击可重新启用。" :
+                                  "安装为 SYSTEM 服务以支持无屏幕/锁屏/UAC 远程访问（需管理员权限）。"
+                        }
+                    }
+                    Action {
+                        objectName: "windowsServiceToggle"
+                        anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter
+                        width: 116; height: 30
+                        filled: panel.serviceStatus === "outdated"
+                        danger: panel.serviceStatus === "running"
+                        enabled: !win.hosting && !panel.servicePending && panel.serviceStatus !== "unavailable"
+                        opacity: enabled ? 1 : 0.6
+                        label: panel.servicePending ? "处理中…" :
+                               panel.serviceStatus === "running" ? "停用并卸载服务" :
+                               panel.serviceStatus === "outdated" ? "同步更新服务" :
+                               panel.serviceStatus === "unavailable" ? "系统服务 · 不可用" : "启用系统服务"
+                        onClicked: if (enabled) {
+                            const act = panel.serviceStatus === "running" ? "uninstall" :
+                                        panel.serviceStatus === "outdated" ? "update" : "install"
+                            bridge.requestServiceAction(win.localId, act)
+                        }
+                    }
+                }
             }
             Label {
                 objectName: "limitsSaveError"

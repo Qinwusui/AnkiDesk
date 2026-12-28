@@ -248,6 +248,7 @@ class AnkiAccessibilityService : AccessibilityService() {
                 RemoteSystemAction.Back -> GLOBAL_ACTION_BACK
                 RemoteSystemAction.Home -> GLOBAL_ACTION_HOME
                 RemoteSystemAction.Recents -> GLOBAL_ACTION_RECENTS
+                RemoteSystemAction.CtrlAltDel -> return
             }
         performGlobalAction(code)
     }

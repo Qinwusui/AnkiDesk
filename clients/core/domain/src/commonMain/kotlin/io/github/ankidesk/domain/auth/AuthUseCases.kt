@@ -7,9 +7,19 @@ class ObserveSessionUseCase(private val repository: AuthRepository) {
 }
 
 class RegisterAccountUseCase(private val repository: AuthRepository) {
-    suspend operator fun invoke(email: String, password: String, locale: String) {
-        repository.register(email, password, locale)
+    suspend operator fun invoke(email: String, password: String, locale: String, captchaToken: String? = null) {
+        repository.register(email, password, locale, captchaToken)
     }
+}
+
+class RequestSliderCaptchaUseCase(private val repository: AuthRepository) {
+    suspend operator fun invoke(purpose: String = "register"): SliderCaptchaChallenge =
+        repository.requestSliderCaptcha(purpose)
+}
+
+class VerifySliderCaptchaUseCase(private val repository: AuthRepository) {
+    suspend operator fun invoke(answer: SliderCaptchaAnswer): String =
+        repository.verifySliderCaptcha(answer)
 }
 
 class VerifyEmailUseCase(private val repository: AuthRepository) {

@@ -108,6 +108,17 @@ fun AuthScreen(
             AnkiCard(modifier = Modifier.widthIn(max = MAX_CARD_WIDTH).fillMaxWidth()) {
                 AuthCardBody(state = state, strings = strings, onIntent = store::dispatch)
             }
+            if (state.captchaChallenge != null || state.captchaLoading) {
+                SliderCaptchaDialog(
+                    challenge = state.captchaChallenge,
+                    loading = state.captchaLoading,
+                    errorMessage = state.captchaError,
+                    strings = strings,
+                    onSubmit = { x, durationMs, trail -> store.dispatch(AuthIntent.SubmitCaptcha(x, durationMs, trail)) },
+                    onRefresh = { store.dispatch(AuthIntent.RefreshCaptcha) },
+                    onDismiss = { store.dispatch(AuthIntent.DismissCaptcha) },
+                )
+            }
             AnkiText(
                 if (isZh) "端到端加密 · 跨平台远程控制" else "E2E encrypted remote desktop",
                 color = AnkiTheme.colors.textSecondary,
@@ -259,9 +270,11 @@ private fun AuthModeTabs(state: AuthUiState, strings: AuthStrings, onIntent: (Au
 
 @Composable
 private fun AuthSubmitSection(state: AuthUiState, strings: AuthStrings, onIntent: (AuthIntent) -> Unit) {
+    val inCooldown = state.mode == AuthMode.SignUp && state.cooldownSeconds > 0
     val actionLabel =
         when {
             state.busy -> strings.working
+            inCooldown -> strings.resendCooldownFmt(state.cooldownSeconds)
             state.mode == AuthMode.SignIn -> strings.signInButton
             state.mode == AuthMode.SignUp -> strings.signUpButton
             else -> strings.verifyButton
@@ -271,8 +284,8 @@ private fun AuthSubmitSection(state: AuthUiState, strings: AuthStrings, onIntent
         text = actionLabel,
         onClick = { onIntent(AuthIntent.Submit) },
         modifier = Modifier.fillMaxWidth(),
-        enabled = !state.busy,
-        icon = if (state.busy) null else submitIcon,
+        enabled = !state.busy && !inCooldown,
+        icon = if (state.busy || inCooldown) null else submitIcon,
     )
     if (state.mode == AuthMode.VerifyEmail) {
         AnkiButton(

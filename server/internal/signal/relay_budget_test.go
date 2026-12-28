@@ -19,6 +19,7 @@ import (
 
 	"github.com/Qinwusui/AnkiDesk/server/internal/account"
 	pb "github.com/Qinwusui/AnkiDesk/server/internal/pb/ankidesk/signal/v1"
+	"github.com/Qinwusui/AnkiDesk/server/internal/ratelimit"
 	"github.com/Qinwusui/AnkiDesk/server/internal/relaybudget"
 	"github.com/Qinwusui/AnkiDesk/server/internal/store"
 	"github.com/Qinwusui/AnkiDesk/server/internal/turnusage"
@@ -123,7 +124,7 @@ func TestIntegrationPilotSignal(t *testing.T) {
 	issuer := &pilotIssuer{}
 	d := newStubDevices()
 	aID, bID := d.add(owner, "source"), d.add(remote, "target")
-	h := NewHub(Config{Accounts: &stubAuth{tokens: map[string]account.User{"a": {ID: owner, EmailVerified: true}, "b": {ID: remote, EmailVerified: true}}}, Devices: d, TURN: issuer, RelayBudget: budget})
+	h := NewHub(Config{Accounts: &stubAuth{tokens: map[string]account.User{"a": {ID: owner, EmailVerified: true}, "b": {ID: remote, EmailVerified: true}}}, Devices: d, TURN: issuer, RelayBudget: budget, Limiter: ratelimit.NewMemoryLimiter()})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	dial := func(id, token string) *websocket.Conn {

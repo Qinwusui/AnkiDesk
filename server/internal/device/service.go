@@ -76,6 +76,7 @@ type RegisterInput struct {
 
 // Service manages device records and online presence.
 type Service struct {
+	pool     *pgxpool.Pool
 	q        *db.Queries
 	presence presence.Store
 	log      *slog.Logger
@@ -87,7 +88,7 @@ func New(pool *pgxpool.Pool, pres presence.Store, logger *slog.Logger) *Service 
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{q: db.New(pool), presence: pres, log: logger}
+	return &Service{pool: pool, q: db.New(pool), presence: pres, log: logger}
 }
 
 // SetOnChange registers a callback invoked after a device is registered or revoked.
@@ -145,7 +146,7 @@ func (s *Service) Register(ctx context.Context, userID string, in RegisterInput)
 		return View{}, fmt.Errorf("device: looking up device by public key: %w", err)
 	}
 
-	if err := s.presence.MarkOnline(ctx, row.ID.String(), PresenceTTL); err != nil {
+	if err := s.Heartbeat(ctx, uid.String(), row.ID.String()); err != nil {
 		return View{}, err
 	}
 	s.audit(ctx, uid, row.ID, "device_registered", in.IP)
@@ -365,14 +366,24 @@ func (s *Service) Heartbeat(ctx context.Context, userID, deviceID string) error 
 	if err != nil {
 		return ErrNotFound
 	}
-	_, err = s.q.TouchDeviceSeen(ctx, db.TouchDeviceSeenParams{ID: did, UserID: uid})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Keep the device row locked until presence is written, so account
+	// deletion's offline cleanup cannot be followed by this stale heartbeat.
+	_, err = s.q.WithTx(tx).TouchDeviceSeen(ctx, db.TouchDeviceSeenParams{ID: did, UserID: uid})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("device: heartbeat: %w", err)
 	}
-	return s.presence.MarkOnline(ctx, did.String(), PresenceTTL)
+	if err = s.presence.MarkOnline(ctx, did.String(), PresenceTTL); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Offline immediately marks the owned device offline.

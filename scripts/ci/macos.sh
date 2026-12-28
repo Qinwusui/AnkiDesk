@@ -27,10 +27,16 @@ tar -xzf "$w/deps/libsodium-1.0.21.tar.gz" -C "$w/deps"
 (
     cd "$w/deps/libsodium-1.0.21"
     ./configure --disable-shared --enable-static > "$w/sodium-configure.log"
+    make -j"$(sysctl -n hw.ncpu)" -C src/libsodium > "$w/sodium-build.log"
 )
 # Test the actual production origin allowlist against a reserved test host.
 clang++ -std=c++20 -I"$w/deps/libsodium-1.0.21/src/libsodium/include" native/tests/turn_tls_test.cpp -lcurl -o "$w/bin/turn_tls"
 "$w/bin/turn_tls"
+# Test CPace mutual proof, capability negotiation (including secure_attention) and account validation.
+clang++ -std=c++20 -Wall -Wextra -Werror -I"$w/deps/libsodium-1.0.21/src/libsodium/include" native/tests/control_test.cpp "$w/deps/libsodium-1.0.21/src/libsodium/.libs/libsodium.a" -o "$w/bin/control_test"
+"$w/bin/control_test"
+clang++ -std=c++20 -Wall -Wextra -Werror -I"$w/deps/libsodium-1.0.21/src/libsodium/include" native/tests/account_test.cpp "$w/deps/libsodium-1.0.21/src/libsodium/.libs/libsodium.a" -o "$w/bin/account_test"
+"$w/bin/account_test"
 
 qt=$w/qt/mac_x64
 if [[ ! -x $qt/libexec/qmlcachegen ]]; then

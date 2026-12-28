@@ -13,6 +13,8 @@ namespace login {
 enum class Status { off, on, needsApproval, notInstalled, conflict, unavailable };
 enum class Request { idle, refresh, enable, disable, approval, processing };
 } // namespace login
+enum class ServiceStatus { off, running, stopped, outdated, unavailable };
+enum class ServiceRequest { idle, refresh, install, uninstall, update };
 enum class Phase {
     starting,
     signIn,
@@ -40,6 +42,13 @@ struct State {
     KeyGate keyGate;
 #endif
     bool loginLaunch = false;
+    bool serviceMode = false;
+    std::atomic<uint32_t> uiSessionId{0xFFFFFFFFu};
+    std::atomic<ServiceStatus> serviceStatus{ServiceStatus::unavailable};
+    std::atomic<ServiceRequest> serviceRequest{ServiceRequest::idle};
+    std::atomic_bool serviceHandoffRequested{false};
+    std::atomic_bool servicePauseSignaling{false};
+    std::atomic<int> serviceExportState{0}; // 0=idle, 1=requested, 2=exported, 3=none/failed
     std::atomic<login::Status> loginStatus{login::Status::unavailable};
     std::atomic<login::Request> loginRequest{login::Request::idle};
     std::atomic_bool upgradeAllowed{false};

@@ -4,6 +4,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 #else
 #include <mach-o/dyld.h>
@@ -13,6 +15,27 @@
 #endif
 namespace ad {
 namespace fs = std::filesystem;
+namespace {
+bool serviceProfileEnabled = false;
+#ifdef _WIN32
+void applySystemAdminsDacl(const fs::path &path) {
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)", SDDL_REVISION_1, &sd, nullptr))
+        return;
+    BOOL present = FALSE, defaulted = FALSE;
+    PACL dacl = nullptr;
+    if (GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present) {
+        SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+                              DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, dacl, nullptr);
+    }
+    LocalFree(sd);
+}
+#endif
+} // namespace
+void setServiceProfileMode(bool enabled) { serviceProfileEnabled = enabled; }
+bool isServiceProfileMode() { return serviceProfileEnabled; }
 fs::path executableDirectory() {
 #ifdef _WIN32
     std::array<wchar_t, 32768> path{};
@@ -30,7 +53,8 @@ fs::path executableDirectory() {
 fs::path profileDirectory() {
 #ifdef _WIN32
     PWSTR raw = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)))
+    REFKNOWNFOLDERID rootId = serviceProfileEnabled ? FOLDERID_ProgramData : FOLDERID_LocalAppData;
+    if (FAILED(SHGetKnownFolderPath(rootId, 0, nullptr, &raw)))
         throw std::runtime_error("local application data");
     fs::path base(raw);
     CoTaskMemFree(raw);
@@ -54,6 +78,8 @@ fs::path profileDirectory() {
 #ifdef _WIN32
         if (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)
             throw std::runtime_error("profile redirect");
+        if (serviceProfileEnabled)
+            applySystemAdminsDacl(path);
 #else
         struct stat st{};
         if (lstat(path.c_str(), &st) != 0 || st.st_uid != getuid() || (st.st_mode & 077))
@@ -92,7 +118,14 @@ std::wstring utf8ToWide(const std::string &s) {
 std::string defaultDownloadDirectory() {
     PWSTR raw = nullptr;
     fs::path base;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &raw)) && raw) {
+    if (serviceProfileEnabled) {
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDownloads, 0, nullptr, &raw)) && raw) {
+            base = fs::path(raw);
+            CoTaskMemFree(raw);
+        } else {
+            return wideToUtf8((profileDirectory() / L"Downloads").wstring());
+        }
+    } else if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &raw)) && raw) {
         base = fs::path(raw);
         CoTaskMemFree(raw);
     } else if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &raw)) && raw) {

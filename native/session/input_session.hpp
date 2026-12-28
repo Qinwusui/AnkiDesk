@@ -60,11 +60,14 @@ class Inbox {
 class HostInput {
     Inbox &inbox;
     std::function<bool(const Event &, bool)> deliver;
-    Pressed state{desktopInput};
+    bool allowSecureAttention = false;
+    Pressed state;
     bool active = false;
+    Grant hostGrant() const { return {true, true, false, true, false, allowSecureAttention}; }
 
   public:
-    explicit HostInput(Inbox &in) : inbox(in) {}
+    explicit HostInput(Inbox &in, bool allowSas = false)
+        : inbox(in), allowSecureAttention(allowSas), state(hostGrant()) {}
     HostInput(const HostInput &) = delete;
     void start(std::function<bool(const Event &, bool)> sink) {
         valid(!deliver && bool(sink));
@@ -87,7 +90,7 @@ class HostInput {
     void resume() {
         if (!deliver || active)
             return;
-        state = Pressed(desktopInput);
+        state = Pressed(hostGrant());
         inbox.enable();
         active = true;
     }
@@ -175,6 +178,7 @@ class ViewerInput {
         } else {
             auto permissions = desktopInput;
             permissions.system = target == KeyTarget::androidNavigation;
+            permissions.secureAttention = target == KeyTarget::desktopSecure;
             state = Pressed(permissions);
         }
     }

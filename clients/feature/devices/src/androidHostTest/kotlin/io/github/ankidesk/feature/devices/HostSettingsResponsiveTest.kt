@@ -181,7 +181,7 @@ private class HostingFixture(private val showError: Boolean = false) {
         object : AuthRepository {
             override fun observeSession() = MutableStateFlow<SessionState>(SessionState.SignedIn(user, "self", "http://demo"))
 
-            override suspend fun register(email: String, password: String, locale: String) = Unit
+            override suspend fun register(email: String, password: String, locale: String, captchaToken: String?) = Unit
 
             override suspend fun verifyEmail(email: String, code: String) = user
 

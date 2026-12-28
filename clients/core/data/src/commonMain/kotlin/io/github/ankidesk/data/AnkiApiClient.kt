@@ -35,14 +35,30 @@ internal class AnkiApiClient(
     private val http: HttpClient get() = httpProvider()
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun register(baseUrl: String, email: String, password: String, locale: String) {
+    suspend fun register(baseUrl: String, email: String, password: String, locale: String, captchaToken: String? = null) {
         executeRequest {
             http.post("${cleanBaseUrl(baseUrl)}/v1/auth/register") {
                 contentType(ContentType.Application.Json)
-                setBody(CredentialsRequestDto(email = email, password = password, locale = locale))
+                setBody(CredentialsRequestDto(email = email, password = password, locale = locale, captchaToken = captchaToken))
             }
         }
     }
+
+    suspend fun requestCaptcha(baseUrl: String, purpose: String): CaptchaChallengeResponseDto =
+        executeRequestJson {
+            http.post("${cleanBaseUrl(baseUrl)}/v1/captcha/challenge") {
+                contentType(ContentType.Application.Json)
+                setBody(CaptchaChallengeRequestDto(purpose = purpose))
+            }
+        }
+
+    suspend fun verifyCaptcha(baseUrl: String, req: CaptchaVerifyRequestDto): CaptchaVerifyResponseDto =
+        executeRequestJson {
+            http.post("${cleanBaseUrl(baseUrl)}/v1/captcha/verify") {
+                contentType(ContentType.Application.Json)
+                setBody(req)
+            }
+        }
 
     suspend fun verifyEmail(baseUrl: String, email: String, code: String): TokenResponseDto =
         executeRequestJson {
@@ -192,6 +208,9 @@ private suspend fun mapHttpError(json: Json, response: HttpResponse, emailForVer
             "invalid_input" -> AnkiError.InvalidInput(parsed.field, parsed.message)
             "invalid_credentials" -> AnkiError.InvalidCredentials
             "email_not_verified" -> AnkiError.EmailNotVerified(emailForVerifyHint)
+            "email_already_registered" -> AnkiError.EmailAlreadyRegistered
+            "captcha_required" -> AnkiError.CaptchaRequired
+            "captcha_failed" -> AnkiError.CaptchaFailed
             "invalid_code" -> AnkiError.InvalidVerificationCode
             "rate_limited" -> AnkiError.RateLimited(retryAfter)
             "invalid_token" -> AnkiError.SessionExpired

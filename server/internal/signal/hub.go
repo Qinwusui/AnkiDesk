@@ -63,6 +63,8 @@ type Config struct {
 const codeConnectLimitPerMinute = 10
 
 type clientConn struct {
+	verified      bool
+	network       string
 	signingKey    []byte
 	continuity    bool
 	keyHash       [32]byte
@@ -325,6 +327,7 @@ func (h *Hub) authenticateConn(ctx context.Context, ws *websocket.Conn, remoteAd
 	}
 
 	conn := &clientConn{
+		verified: user.EmailVerified, network: relayNetwork(remoteAddr),
 		signingKey:    append([]byte(nil), rec.PublicKey...),
 		continuity:    hello.GetSupportsContinuity(),
 		relayBudget:   hello.GetSupportsRelayBudget(),
@@ -346,6 +349,13 @@ func (h *Hub) authenticateConn(ctx context.Context, ws *websocket.Conn, remoteAd
 	replaced := h.installConnection(conn, valid)
 	if replaced != nil {
 		replaced.kick(signalv1.KickReason_KICK_REASON_REPLACED)
+	}
+	// Deletion/revocation may have notified the hub while this hello was
+	// between its database checks and installation. Recheck after publishing;
+	// any later deletion will now find and kick this connection.
+	if _, err := h.devices.LookupActiveForUser(helloCtx, user.ID, rec.ID); err != nil {
+		h.NotifyDeviceChanged(user.ID, rec.ID)
+		return nil, false
 	}
 	h.broadcastPresence(conn.userID, conn.deviceID, true)
 	return conn, true
@@ -882,6 +892,9 @@ func (h *Hub) handleConnectResponse(ctx context.Context, conn *clientConn, resp 
 		h.mu.Unlock()
 		if initial != nil {
 			h.releaseGrant(initial)
+		}
+		if lease != nil {
+			h.discardLease(ctx, lease.record)
 		}
 		h.endIfCurrent(sess, signalv1.EndReason_END_REASON_TARGET_OFFLINE, "")
 		return

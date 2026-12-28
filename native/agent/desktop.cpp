@@ -658,7 +658,14 @@ void DesktopSession::launch(Json &init) {
             }
         }
     }
+#ifdef _WIN32
+    if (host && ui.serviceMode())
+        init["serviceHost"] = true;
+    worker = std::make_unique<Child>(executableDirectory(), host ? ChildKind::host : ChildKind::viewer,
+                                     (!host && ui.serviceMode()) ? ui.uiSessionId() : 0xFFFFFFFFu);
+#else
     worker = std::make_unique<Child>(executableDirectory(), host ? ChildKind::host : ChildKind::viewer);
+#endif
     std::string wire = init.dump();
     worker->send(std::move(wire));
     proxy::wipeString(wire);

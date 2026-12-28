@@ -82,6 +82,22 @@ func (h *Hub) persistLease(ctx context.Context, r leaseRecord) bool {
 	}
 	return h.cache.SetNX(ctx, continuityPrefix+r.ID, encoded, ttl).Val()
 }
+
+// A lease can finish persisting after deletion already removed the live
+// session. Remove only that exact record, preserving a later reuse of its ID.
+func (h *Hub) discardLease(ctx context.Context, r leaseRecord) {
+	if h.cache == nil {
+		return
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		return
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	_ = h.cache.Eval(cleanup, `if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0`, []string{continuityPrefix + r.ID}, string(encoded)).Err()
+}
+
 func (h *Hub) touchLeases(ctx context.Context, c *clientConn) {
 	if h.cache == nil || !c.continuity {
 		return

@@ -1147,7 +1147,8 @@ static void run(Json &init) {
     } else {
         bool remoteInput = proof.verifyServer(receive(ep));
         const bool android = init.value("mobile", false);
-        const auto keyTarget = ad::input::keyTarget(android, init.value("peerMac", false), proof.navigationAllowed(android));
+        const auto keyTarget = ad::input::keyTarget(android, init.value("peerMac", false), proof.navigationAllowed(android),
+                                                    proof.secureAttentionAllowed());
         require(!inputProbe || remoteInput);
         require(proof.verified() && open(ep, pc));
         ep->verified = true;

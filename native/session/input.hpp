@@ -93,7 +93,7 @@ inline void validate(const Touch &t) {
     validate(t.to);
 }
 inline void validate(const Text &t) { unicode(t.content); }
-inline void validate(const System &s) { valid(s.action >= 1 && s.action <= 3); }
+inline void validate(const System &s) { valid(s.action >= 1 && s.action <= 4); }
 inline Bytes scalar(unsigned tag, uint64_t v) { return v ? number(tag, v) : Bytes{}; }
 inline Bytes fixed(unsigned tag, float v) {
     if (!v)
@@ -206,7 +206,7 @@ inline Event decode(bool pointer, View bytes) {
     return event;
 }
 struct Grant {
-    bool pointer = false, keyboard = false, touch = false, text = false, system = false;
+    bool pointer = false, keyboard = false, touch = false, text = false, system = false, secureAttention = false;
 };
 // Per-session state only. Release in reverse press order (keys before modifiers)
 // on local revoke, focus loss, or transport loss. Never accept input in a viewer.
@@ -249,6 +249,8 @@ class Pressed {
             return grants.text;
         else if (std::holds_alternative<Touch>(e))
             return grants.touch;
+        else if (auto s = std::get_if<System>(&e))
+            return s->action == 4 ? grants.secureAttention : grants.system;
         else
             return grants.system;
         auto it = std::find_if(held.begin(), held.end(), [&](const Event &v) { return matches(v, e); });

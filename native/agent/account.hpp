@@ -12,6 +12,9 @@ enum class SignInIssue {
     password,
     credentials,
     verification,
+    emailRegistered,
+    captchaRequired,
+    captchaFailed,
     code,
     limited,
     unavailable,
@@ -33,6 +36,12 @@ inline const char *issueName(SignInIssue issue) {
         return "credentials";
     case SignInIssue::verification:
         return "verification";
+    case SignInIssue::emailRegistered:
+        return "email-registered";
+    case SignInIssue::captchaRequired:
+        return "captcha-required";
+    case SignInIssue::captchaFailed:
+        return "captcha-failed";
     case SignInIssue::code:
         return "code";
     case SignInIssue::limited:
@@ -55,11 +64,14 @@ inline const char *issueName(SignInIssue issue) {
 // Its origin, profile location and device key are never supplied by the child.
 struct SignIn {
     enum class Kind { login, registration, verification, upgrade } kind;
-    std::string email, secret;
-    SignIn(Kind k, std::string_view address, std::string_view value)
-        : kind(k), email(address), secret(value) {}
+    std::string email, secret, captchaToken;
+    SignIn(Kind k, std::string_view address, std::string_view value, std::string_view captcha = {})
+        : kind(k), email(address), secret(value), captchaToken(captcha) {}
     SignIn(const SignIn &) = delete;
-    ~SignIn() { sodium_memzero(secret.data(), secret.size()); }
+    ~SignIn() {
+        sodium_memzero(secret.data(), secret.size());
+        sodium_memzero(captchaToken.data(), captchaToken.size());
+    }
     SignInIssue validate() const {
         auto at = email.find('@');
         if (email.size() > 254 || at == std::string::npos || at == 0 || at + 1 == email.size() ||

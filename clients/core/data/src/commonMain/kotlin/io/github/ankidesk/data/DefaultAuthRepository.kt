@@ -16,6 +16,8 @@ import io.github.ankidesk.domain.auth.AnkiError
 import io.github.ankidesk.domain.auth.AnkiException
 import io.github.ankidesk.domain.auth.AuthRepository
 import io.github.ankidesk.domain.auth.SessionState
+import io.github.ankidesk.domain.auth.SliderCaptchaAnswer
+import io.github.ankidesk.domain.auth.SliderCaptchaChallenge
 
 @Suppress("TooManyFunctions") // Account operations and token/local-invalidation lifecycle share the same state.
 class DefaultAuthRepository internal constructor(
@@ -32,13 +34,43 @@ class DefaultAuthRepository internal constructor(
 
     internal suspend fun <T> withSessionMutation(action: suspend () -> T): T = mutationMutex.withLock { action() }
 
-    override suspend fun register(email: String, password: String, locale: String) =
+    override suspend fun register(email: String, password: String, locale: String, captchaToken: String?) =
         withSessionMutation {
             val persisted = store.load()
-            api.register(persisted.serverUrl, email.trim(), password, locale)
+            api.register(persisted.serverUrl, email.trim(), password, locale, captchaToken)
             authenticationEpoch.value++
             sessionFlow.value = SessionState.VerificationPending(email = email.trim(), serverUrl = persisted.serverUrl)
         }
+
+    override suspend fun requestSliderCaptcha(purpose: String): SliderCaptchaChallenge {
+        val persisted = store.load()
+        val resp = api.requestCaptcha(persisted.serverUrl, purpose)
+        return SliderCaptchaChallenge(
+            challengeId = resp.challengeId,
+            width = resp.width,
+            height = resp.height,
+            pieceSize = resp.pieceSize,
+            y = resp.y,
+            bgPng = resp.bgPng,
+            piecePng = resp.piecePng,
+            expiresIn = resp.expiresIn,
+        )
+    }
+
+    override suspend fun verifySliderCaptcha(answer: SliderCaptchaAnswer): String {
+        val persisted = store.load()
+        val resp =
+            api.verifyCaptcha(
+                persisted.serverUrl,
+                CaptchaVerifyRequestDto(
+                    challengeId = answer.challengeId,
+                    x = answer.x,
+                    durationMs = answer.durationMs,
+                    trail = answer.trail.map { listOf(it.dx, it.dy, it.dtMs) },
+                ),
+            )
+        return resp.captchaToken
+    }
 
     override suspend fun verifyEmail(email: String, code: String): AccountUser =
         withSessionMutation {

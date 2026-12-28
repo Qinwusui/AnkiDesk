@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -121,7 +122,7 @@ type stubTURN struct{}
 
 func (stubTURN) Issue(_ context.Context, sessionID string, _ time.Duration, _ bool) (*signalv1.IceServer, error) {
 	return &signalv1.IceServer{
-		Urls:       []string{"turn:127.0.0.1:5349?transport=udp"},
+		Urls:       []string{"turn:127.0.0.1:49160?transport=udp"},
 		Username:   "exp:" + sessionID,
 		Credential: "cred",
 	}, nil
@@ -424,5 +425,57 @@ func TestFileSessionIndependentFromDesktopAndExclusiveAcrossDirections(t *testin
 	}
 	if !hub.IsSessionActive(desktop) || !hub.IsSessionAccepted(sid) {
 		t.Fatal("expected independent leases")
+	}
+}
+
+// Simulate deletion after the hello's identity checks but before installation.
+type deletingHelloDevices struct {
+	*stubDevices
+	deleted func(string, string)
+}
+
+func (d *deletingHelloDevices) Heartbeat(ctx context.Context, userID, deviceID string) error {
+	if err := d.stubDevices.Heartbeat(ctx, userID, deviceID); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	delete(d.records, deviceID)
+	d.mu.Unlock()
+	d.deleted(userID, deviceID)
+	return nil
+}
+func TestHelloCannotInstallAfterDeletionNotification(t *testing.T) {
+	userID := uuid.NewString()
+	devs := &deletingHelloDevices{stubDevices: newStubDevices()}
+	did := devs.add(userID, "test")
+	hub := NewHub(Config{Accounts: &stubAuth{tokens: map[string]account.User{"token": {ID: userID}}}, Devices: devs})
+	devs.deleted = hub.NotifyDeviceChanged
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { defer close(done); hub.ServeHTTP(w, r) }))
+	defer srv.Close()
+	ws, resp, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	nonce := readServerMsg(t, ws).GetChallenge().GetNonce()
+	sendClientMsg(t, ws, &signalv1.ClientMessage{Payload: &signalv1.ClientMessage_Hello{Hello: &signalv1.Hello{AccessToken: "token", DeviceId: did, NonceSignature: ed25519.Sign(devs.privs[did], nonce)}}})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, _, err = ws.Read(ctx); err == nil {
+		t.Fatal("deleted hello was acknowledged")
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("hello handler did not finish")
+	}
+	hub.mu.RLock()
+	defer hub.mu.RUnlock()
+	if len(hub.byDevice) != 0 || len(hub.byUser) != 0 {
+		t.Fatal("deleted connection survived")
 	}
 }

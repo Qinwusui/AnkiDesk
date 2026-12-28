@@ -42,8 +42,8 @@ android {
         if (providers.gradleProperty("arm64Only").orNull == "true") {
             ndk { abiFilters += "arm64-v8a" }
         }
-        versionCode = 8
-        versionName = "0.1.7"
+        versionCode = 13
+        versionName = "0.1.12"
     }
 
     signingConfigs {

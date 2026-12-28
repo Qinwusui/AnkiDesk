@@ -116,5 +116,13 @@ class Vault {
 #ifndef _WIN32
 // Interactive reads are restricted to a single explicit local menu decision.
 KeyResult macKey(const std::string &scope, bool create, std::array<unsigned char, 32> &key, bool authorized);
+#else
+namespace proxy {
+struct Config;
+}
+bool exportServiceHandoff(const Identity &id, const proxy::Config &proxyCfg,
+                          const std::filesystem::path &destFile);
+bool importServiceHandoff(Vault &vault, Identity &id, const std::filesystem::path &handoffFile,
+                          const std::filesystem::path &proxyDir);
 #endif
 } // namespace ad

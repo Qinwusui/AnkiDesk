@@ -30,6 +30,7 @@ data class PeerCapabilities(
     val displayWidth: Int = 0,
     val displayHeight: Int = 0,
     val videoCodecs: List<String> = emptyList(),
+    val secureAttention: Boolean = false,
 )
 
 const val MIN_HOST_PASSWORD_LENGTH = 6
@@ -114,6 +115,7 @@ enum class RemoteSystemAction {
     Back,
     Home,
     Recents,
+    CtrlAltDel,
 }
 
 sealed interface RemoteInputCommand {

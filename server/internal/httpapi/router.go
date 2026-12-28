@@ -19,6 +19,7 @@ type Deps struct {
 	Version        string
 	Ready          func(ctx context.Context) map[string]error
 	Accounts       AccountService
+	Captcha        CaptchaService
 	Devices        DeviceService
 	Signal         http.Handler
 	TrustedProxies []netip.Prefix
@@ -45,6 +46,9 @@ func NewRouter(d Deps) http.Handler {
 		})
 		if d.Accounts != nil {
 			mountAccountRoutes(r, d.Accounts, d.Logger)
+		}
+		if d.Captcha != nil {
+			mountCaptchaRoutes(r, d.Captcha, d.Logger)
 		}
 		if d.Accounts != nil && d.Devices != nil {
 			mountDeviceRoutes(r, d.Accounts, d.Devices, d.Logger)

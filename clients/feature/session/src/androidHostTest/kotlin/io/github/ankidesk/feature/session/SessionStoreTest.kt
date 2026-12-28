@@ -491,6 +491,7 @@ class SessionStoreTest {
             store.dispatch(SessionIntent.KeyHid(0x04, down = true))
             store.dispatch(SessionIntent.SendText("AnkiDesk"))
             store.dispatch(SessionIntent.SystemAction(RemoteSystemAction.Home))
+            store.dispatch(SessionIntent.SystemAction(RemoteSystemAction.CtrlAltDel))
 
             val state = store.state.first { it.inputMode == SessionInputMode.Trackpad && it.cursorX > 0.3f }
             assertEquals(0.35f, state.cursorX, 0.01f)
@@ -501,6 +502,7 @@ class SessionStoreTest {
             assertTrue(ctrl.sentInputs.any { it is RemoteInputCommand.Key && it.usbHidUsage == 0x04 && it.down })
             assertTrue(ctrl.sentInputs.any { it is RemoteInputCommand.Text && it.text == "AnkiDesk" })
             assertTrue(ctrl.sentInputs.any { it is RemoteInputCommand.SystemAction && it.action == RemoteSystemAction.Home })
+            assertTrue(ctrl.sentInputs.any { it is RemoteInputCommand.SystemAction && it.action == RemoteSystemAction.CtrlAltDel })
 
             store.dispatch(SessionIntent.Disconnect)
             assertEquals(SessionEffect.Closed, store.effects.first())

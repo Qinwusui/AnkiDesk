@@ -48,7 +48,7 @@
         break;
     case Status::on:
     case Status::off:
-        _loginItem.title = @"登录时启动到菜单栏…";
+        _loginItem.title = @"登录时启动到菜单栏";
         break;
     default:
         _loginItem.title = @"登录项暂不可用";
@@ -93,7 +93,7 @@
             [SMAppService openSystemSettingsLoginItems];
         return;
     }
-    auto result = change(*_state, shown, [] { return ad::login::status(); }, confirm, update);
+    auto result = change(*_state, shown, [] { return ad::login::status(); }, [](bool) { return true; }, update);
     if (result == Result::cancelled || result == Result::changed || !available(*_state))
         return;
     NSAlert *alert = [NSAlert new];
@@ -101,6 +101,7 @@
     alert.informativeText = @"请检查“系统设置 → 通用 → 登录项与扩展”，以系统显示的状态为准。";
     [alert addButtonWithTitle:@"关闭"];
     [alert addButtonWithTitle:@"打开系统设置"];
+    [NSApp activate];
     if ([alert runModal] == NSAlertSecondButtonReturn && available(*_state)) {
         if (@available(macOS 13.0, *))
             [SMAppService openSystemSettingsLoginItems];
@@ -203,7 +204,7 @@ int ad::tray(State &state, std::function<void()> work) {
         owner.keyItem = [menu addItemWithTitle:@"从钥匙串恢复本机身份…" action:@selector(recoverKey:) keyEquivalent:@""];
         owner.keyItem.target = owner;
         owner.keyItem.hidden = YES;
-        owner.loginItem = [menu addItemWithTitle:@"登录时启动到菜单栏…"
+        owner.loginItem = [menu addItemWithTitle:@"登录时启动到菜单栏"
                                           action:@selector(changeLogin:)
                                    keyEquivalent:@""];
         owner.loginItem.target = owner;
@@ -218,12 +219,15 @@ int ad::tray(State &state, std::function<void()> work) {
 #endif
         [menu addItemWithTitle:@"退出 AnkiDesk" action:@selector(exitLab:) keyEquivalent:@""].target = owner;
         owner.item.menu = menu;
-        NSTimer *timer = [NSTimer timerWithTimeInterval:0.5
+        NSTimer *timer = [NSTimer timerWithTimeInterval:0.15
                                                  target:owner
                                                selector:@selector(tick:)
                                                userInfo:nil
                                                 repeats:YES];
         [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+#ifndef AD_TEST_ORIGIN
+        state.loginStatus = ad::login::status();
+#endif
         std::thread worker(std::move(work));
         [NSApp run];
         state.quit = true;

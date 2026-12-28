@@ -149,6 +149,9 @@ func (h *Hub) handleRelay(ctx context.Context, c *clientConn, r *pb.RelayRequest
 
 func (h *Hub) authorizeRelay(ctx context.Context, s *liveSession, old *relayGrant) (*relayGrant, *pb.IceServer, error) {
 	var grant relayGrant
+	if old == nil && !h.allowRelayStart(ctx, s) {
+		return nil, nil, relaybudget.ErrDenied
+	}
 	if old != nil {
 		grant = *old
 		until, err := h.budget.Renew(ctx, old.token)

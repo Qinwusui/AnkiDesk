@@ -10,7 +10,19 @@ class Frame {
     HWND hwnd = nullptr;
     int hot = 0, pressed = 0;
     bool glass = false;
-    int border() const { return IsZoomed(hwnd) ? 0 : px(5, GetDpiForWindow(hwnd)); }
+    int border() const {
+        if (IsZoomed(hwnd))
+            return 0;
+        const UINT dpi = GetDpiForWindow(hwnd);
+        RECT adj{0, 0, 0, 0};
+        const DWORD style = DWORD(GetWindowLongPtrW(hwnd, GWL_STYLE));
+        const DWORD exStyle = DWORD(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+        if (AdjustWindowRectExForDpi(&adj, style, FALSE, exStyle, dpi) && adj.right > 0)
+            return int(adj.right);
+        const int sys = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
+                        GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        return sys > 0 ? sys : px(8, dpi);
+    }
     int caption() const { return px(38, GetDpiForWindow(hwnd)); }
     void material() {
         glass = backdrop(hwnd, 2);
@@ -286,6 +298,13 @@ class Frame {
         material();
         return SetWindowPos(h, nullptr, 0, 0, 0, 0,
                             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+    void syncFrame() {
+        if (!hwnd)
+            return;
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+        draw();
     }
     void refreshTheme() {
         if (!hwnd)

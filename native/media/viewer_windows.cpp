@@ -369,7 +369,8 @@ struct Viewer : Channel {
         // decoding even when its negotiated ceiling is 1080p or less. Keep
         // this separate from the REMB policy and the Android/VP8 paths.
         show(inputProbe, remoteInput, proof.demandSupported(), !android,
-             ad::input::keyTarget(android, init.value("peerMac", false), proof.navigationAllowed(android)));
+             ad::input::keyTarget(android, init.value("peerMac", false), proof.navigationAllowed(android),
+                                  proof.secureAttentionAllowed()));
     }
     void stop() {
         for (auto &s : screens) {

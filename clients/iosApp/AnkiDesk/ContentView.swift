@@ -143,7 +143,7 @@ private struct ParticleBackdrop: View {
 }
 
 final class Desk: ObservableObject, IosObserver {
-    @Published var account = IosAccount(mode: "Loading", email: "", busy: false, message: nil)
+    @Published var account = IosAccount(mode: "Loading", email: "", busy: false, message: nil, cooldownSeconds: 0, captcha: nil, captchaLoading: false, captchaError: nil)
     @Published var devices = IosDevices(rows: [], loading: false, issue: nil)
     @Published var phase = "Idle"
     @Published var handle = false
@@ -313,8 +313,10 @@ private struct Account: View {
     @State private var code = ""
     private var verify: Bool { desk.account.mode == "VerifyEmail" }
     private var signup: Bool { desk.account.mode == "SignUp" }
+    private var inCooldown: Bool { signup && desk.account.cooldownSeconds > 0 }
     private var action: String {
         if verify { return desk.t("验证并登录", "Verify") }
+        if inCooldown { return desk.t("\(desk.account.cooldownSeconds)s 后可重新获取", "Resend in \(desk.account.cooldownSeconds)s") }
         return signup ? desk.t("发送验证码", "Send code") : desk.t("登录", "Sign in")
     }
     private var actionIcon: String {
@@ -322,7 +324,7 @@ private struct Account: View {
         return signup ? "envelope.badge" : "arrow.right"
     }
     private func submit() {
-        guard !desk.account.busy else { return }
+        guard !desk.account.busy && !inCooldown else { return }
         desk.client.submit(email: email, password: password, code: code)
     }
     var body: some View {
@@ -381,12 +383,14 @@ private struct Account: View {
                                 Button(action: submit) {
                                     HStack(spacing: 8) {
                                         if desk.account.busy { ProgressView().tint(palette.onPrimary) }
-                                        else { Image(systemName: actionIcon) }
+                                        else if !inCooldown { Image(systemName: actionIcon) }
                                         Text(action).fontWeight(.semibold)
                                     }
                                     .frame(maxWidth: .infinity, minHeight: 46)
                                 }
                                 .primaryMatte(palette: palette)
+                                .disabled(desk.account.busy || inCooldown)
+                                .opacity(inCooldown ? 0.6 : 1)
                                 .accessibilityIdentifier("submit")
                                 if verify {
                                     Button { code = ""; desk.client.mode(name: "SignIn") } label: {
@@ -404,6 +408,13 @@ private struct Account: View {
                     }
                     .scrollDismissesKeyboard(.interactively)
                 }
+            }
+            .sheet(isPresented: Binding(
+                get: { desk.account.captcha != nil || desk.account.captchaLoading },
+                set: { if !$0 { desk.client.dismissCaptcha() } }
+            )) {
+                SliderCaptchaSheet(desk: desk)
+                    .presentationDetents([.medium])
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1011,4 +1022,139 @@ private struct TransferView: UIViewControllerRepresentable {
         desk.client.filesView(peer: desk.filePeer ?? "") { [weak desk] in desk?.filePeer = nil }
     }
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
+}
+
+private struct SliderCaptchaSheet: View {
+    @ObservedObject var desk: Desk
+    @Environment(\.colorScheme) private var scheme
+    @State private var dragX: CGFloat = 0
+    @State private var dragStart: Date?
+    @State private var trail: [String] = []
+    @State private var lastChallengeId: String = ""
+
+    private func decodeImage(_ b64: String) -> UIImage? {
+        guard let data = Data(base64Encoded: b64) else { return nil }
+        return UIImage(data: data)
+    }
+
+    var body: some View {
+        let palette = AnkiPalette.resolve(scheme)
+        NavigationStack {
+            VStack(spacing: 16) {
+                if let ch = desk.account.captcha,
+                   let bg = decodeImage(ch.bgPng),
+                   let piece = decodeImage(ch.piecePng) {
+                    let stageW: CGFloat = 300
+                    let stageH: CGFloat = stageW * CGFloat(ch.height) / CGFloat(max(1, ch.width))
+                    let piecePx: CGFloat = stageW * CGFloat(ch.pieceSize) / CGFloat(max(1, ch.width))
+                    let maxX = max(1, stageW - piecePx)
+                    let maxLogicalX = max(1, Int(ch.width) - Int(ch.pieceSize))
+                    let thumbW: CGFloat = 44
+                    let maxThumbX = max(1, stageW - thumbW)
+                    let frac = min(1, max(0, dragX / maxThumbX))
+                    let offsetY = stageH * CGFloat(ch.y) / CGFloat(max(1, ch.height))
+
+                    ZStack(alignment: .topLeading) {
+                        Image(uiImage: bg)
+                            .resizable()
+                            .frame(width: stageW, height: stageH)
+                        Image(uiImage: piece)
+                            .resizable()
+                            .frame(width: piecePx, height: piecePx)
+                            .offset(x: frac * maxX, y: offsetY)
+                    }
+                    .frame(width: stageW, height: stageH)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(palette.surfaceInput)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(palette.primary.opacity(0.2))
+                            .frame(width: min(stageW, dragX + thumbW * 0.5))
+                        if dragX == 0 {
+                            Text(desk.t("向右拖动滑块完成拼图", "Drag the slider to fit the puzzle"))
+                                .font(.footnote)
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.leading, 32)
+                        }
+                        RoundedRectangle(cornerRadius: 9)
+                            .fill(palette.primary)
+                            .frame(width: thumbW, height: 42)
+                            .overlay(Image(systemName: "arrow.right").foregroundStyle(palette.onPrimary))
+                            .offset(x: dragX)
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { value in
+                                        guard !desk.account.captchaLoading else { return }
+                                        if dragStart == nil {
+                                            dragStart = Date()
+                                            trail = ["0,0,0"]
+                                        }
+                                        let clamped = min(maxThumbX, max(0, value.translation.width))
+                                        dragX = clamped
+                                        let dt = Int(max(0, Date().timeIntervalSince(dragStart!) * 1000))
+                                        let logicalX = Int((clamped / maxThumbX) * CGFloat(maxLogicalX))
+                                        let dy = Int(value.translation.height)
+                                        if trail.count < 120 {
+                                            trail.append("\(logicalX),\(dy),\(dt)")
+                                        }
+                                    }
+                                    .onEnded { _ in
+                                        guard !desk.account.captchaLoading, let start = dragStart else { return }
+                                        let durationMs = Int64(max(0, Date().timeIntervalSince(start) * 1000))
+                                        let logicalX = Int32((dragX / maxThumbX) * CGFloat(maxLogicalX))
+                                        let csv = trail.joined(separator: ";")
+                                        dragStart = nil
+                                        desk.client.submitCaptcha(x: logicalX, durationMs: durationMs, trailCsv: csv)
+                                    }
+                            )
+                    }
+                    .frame(width: stageW, height: 44)
+                    .onChange(of: ch.challengeId) { _, next in
+                        if next != lastChallengeId {
+                            lastChallengeId = next
+                            dragX = 0
+                            dragStart = nil
+                            trail = []
+                        }
+                    }
+                } else {
+                    ProgressView(desk.t("正在加载拼图…", "Loading puzzle…"))
+                        .frame(width: 300, height: 150)
+                }
+
+                if let err = desk.account.captchaError {
+                    Text(err).font(.callout).foregroundStyle(palette.danger)
+                }
+
+                HStack(spacing: 12) {
+                    Button {
+                        dragX = 0
+                        dragStart = nil
+                        trail = []
+                        desk.client.refreshCaptcha()
+                    } label: {
+                        Label(desk.t("换一张", "Refresh"), systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(desk.account.captchaLoading)
+
+                    Button(desk.t("取消", "Cancel")) {
+                        desk.client.dismissCaptcha()
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 40)
+                }
+                .frame(width: 300)
+            }
+            .padding(20)
+            .navigationTitle(desk.t("完成安全验证", "Security verification"))
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
 }

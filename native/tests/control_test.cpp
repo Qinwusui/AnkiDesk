@@ -38,7 +38,22 @@ int main() {
     }
     c::Grant desktop(true, false), viewer(false, false);
     assert(!desktop.navigationAllowed(true) && viewer.verifyServer(desktop.viewGrant(1920, 1080, true)) &&
-           !viewer.navigationAllowed(true));
+           !viewer.navigationAllowed(true) && !viewer.secureAttentionAllowed());
+    c::Grant sasViewer(false, false);
+    assert(sasViewer.verifyServer(desktop.viewGrant(1920, 1080, true, {}, true)) &&
+           sasViewer.secureAttentionAllowed() && !sasViewer.navigationAllowed(true));
+    c::Grant sasNoInput(false, false);
+    assert(!sasNoInput.verifyServer(desktop.viewGrant(1920, 1080, false, {}, true)) &&
+           !sasNoInput.secureAttentionAllowed());
+    c::Grant sasMulti(true, true), sasMultiViewer(false, true);
+    ad::control::DisplayLayout two{{0, 0, 1920, 1080}, {1920, 0, 1920, 1080}};
+    assert(sasMultiViewer.verifyServer(sasMulti.viewGrant(1920, 1080, true, two, true), 2) &&
+           sasMultiViewer.secureAttentionAllowed());
+    for (auto bad : {w::number(13, 2), w::number(13, 1) + w::number(13, 0), w::data(13, "x")}) {
+        c::Grant g(false, false);
+        deny([&] { g.verifyServer(permissions(bad)); });
+        assert(!g.verified() && !g.secureAttentionAllowed());
+    }
     using namespace std::chrono_literals;
     assert(c::explicitDisconnect(w::data(8, "")));
     assert(c::explicitDisconnect(w::data(8, w::data(1, "done"))));

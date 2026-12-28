@@ -518,7 +518,8 @@ void Viewer::displaySession(const Json &init, ctl::Grant &proof, const std::stri
                         if (mosaic)
                             return mosaic->route(packet, route);
                         return route(i, packet);
-                    }, ad::input::keyTarget(false, init.value("peerMac", false), false));
+                    }, ad::input::keyTarget(false, init.value("peerMac", false), false,
+                                            proof.secureAttentionAllowed()));
                     slots[i].enabled = true;
                 }
 #endif

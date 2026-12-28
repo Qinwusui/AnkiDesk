@@ -73,7 +73,7 @@ private class StubLogoutAuthRepo : AuthRepository {
 
     override fun observeSession(): Flow<SessionState> = MutableStateFlow(SessionState.SignedOut("http://localhost"))
 
-    override suspend fun register(email: String, password: String, locale: String) = Unit
+    override suspend fun register(email: String, password: String, locale: String, captchaToken: String?) = Unit
 
     override suspend fun verifyEmail(email: String, code: String): AccountUser = AccountUser("u1", email, true, "en")
 

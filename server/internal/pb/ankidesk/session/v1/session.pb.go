@@ -291,10 +291,11 @@ func (TouchGestureKind) EnumDescriptor() ([]byte, []int) {
 type SystemAction int32
 
 const (
-	SystemAction_SYSTEM_ACTION_UNSPECIFIED SystemAction = 0
-	SystemAction_SYSTEM_ACTION_BACK        SystemAction = 1
-	SystemAction_SYSTEM_ACTION_HOME        SystemAction = 2
-	SystemAction_SYSTEM_ACTION_RECENTS     SystemAction = 3
+	SystemAction_SYSTEM_ACTION_UNSPECIFIED  SystemAction = 0
+	SystemAction_SYSTEM_ACTION_BACK         SystemAction = 1
+	SystemAction_SYSTEM_ACTION_HOME         SystemAction = 2
+	SystemAction_SYSTEM_ACTION_RECENTS      SystemAction = 3
+	SystemAction_SYSTEM_ACTION_CTRL_ALT_DEL SystemAction = 4
 )
 
 // Enum value maps for SystemAction.
@@ -304,12 +305,14 @@ var (
 		1: "SYSTEM_ACTION_BACK",
 		2: "SYSTEM_ACTION_HOME",
 		3: "SYSTEM_ACTION_RECENTS",
+		4: "SYSTEM_ACTION_CTRL_ALT_DEL",
 	}
 	SystemAction_value = map[string]int32{
-		"SYSTEM_ACTION_UNSPECIFIED": 0,
-		"SYSTEM_ACTION_BACK":        1,
-		"SYSTEM_ACTION_HOME":        2,
-		"SYSTEM_ACTION_RECENTS":     3,
+		"SYSTEM_ACTION_UNSPECIFIED":  0,
+		"SYSTEM_ACTION_BACK":         1,
+		"SYSTEM_ACTION_HOME":         2,
+		"SYSTEM_ACTION_RECENTS":      3,
+		"SYSTEM_ACTION_CTRL_ALT_DEL": 4,
 	}
 )
 
@@ -855,9 +858,10 @@ type HostCapabilities struct {
 	SupportsChannelPulse bool                   `protobuf:"varint,11,opt,name=supports_channel_pulse,json=supportsChannelPulse,proto3" json:"supports_channel_pulse,omitempty"`
 	// Only present when multiple displays were requested in the authenticated
 	// video limits and approved individually by the host. Slot 1 is first.
-	Displays      []*DisplaySlot `protobuf:"bytes,12,rep,name=displays,proto3" json:"displays,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Displays        []*DisplaySlot `protobuf:"bytes,12,rep,name=displays,proto3" json:"displays,omitempty"`
+	SecureAttention bool           `protobuf:"varint,13,opt,name=secure_attention,json=secureAttention,proto3" json:"secure_attention,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *HostCapabilities) Reset() {
@@ -972,6 +976,13 @@ func (x *HostCapabilities) GetDisplays() []*DisplaySlot {
 		return x.Displays
 	}
 	return nil
+}
+
+func (x *HostCapabilities) GetSecureAttention() bool {
+	if x != nil {
+		return x.SecureAttention
+	}
+	return false
 }
 
 // Sent only after a verified grant advertises support. This is a rate ceiling,
@@ -2187,7 +2198,7 @@ const file_ankidesk_session_v1_session_proto_rawDesc = "" +
 	"rejectCode\x12.\n" +
 	"\x13retry_after_seconds\x18\x03 \x01(\rR\x11retryAfterSeconds\x12I\n" +
 	"\fcapabilities\x18\x04 \x01(\v2%.ankidesk.session.v1.HostCapabilitiesR\fcapabilities\x12E\n" +
-	"\x1ftemporary_session_resume_secret\x18\x05 \x01(\fR\x1ctemporarySessionResumeSecret\"\x85\x04\n" +
+	"\x1ftemporary_session_resume_secret\x18\x05 \x01(\fR\x1ctemporarySessionResumeSecret\"\xb0\x04\n" +
 	"\x10HostCapabilities\x12%\n" +
 	"\x0escreen_capture\x18\x01 \x01(\bR\rscreenCapture\x12#\n" +
 	"\rpointer_input\x18\x02 \x01(\bR\fpointerInput\x12%\n" +
@@ -2203,7 +2214,8 @@ const file_ankidesk_session_v1_session_proto_rawDesc = "" +
 	"\x16video_demand_supported\x18\n" +
 	" \x01(\bR\x14videoDemandSupported\x124\n" +
 	"\x16supports_channel_pulse\x18\v \x01(\bR\x14supportsChannelPulse\x12<\n" +
-	"\bdisplays\x18\f \x03(\v2 .ankidesk.session.v1.DisplaySlotR\bdisplays\"f\n" +
+	"\bdisplays\x18\f \x03(\v2 .ankidesk.session.v1.DisplaySlotR\bdisplays\x12)\n" +
+	"\x10secure_attention\x18\r \x01(\bR\x0fsecureAttention\"f\n" +
 	"\vVideoDemand\x12\x17\n" +
 	"\amax_fps\x18\x01 \x01(\rR\x06maxFps\x12>\n" +
 	"\bfeedback\x18\x02 \x01(\v2\".ankidesk.session.v1.VideoFeedbackR\bfeedback\"\xf7\x01\n" +
@@ -2317,13 +2329,14 @@ const file_ankidesk_session_v1_session_proto_rawDesc = "" +
 	"\x1eTOUCH_GESTURE_KIND_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16TOUCH_GESTURE_KIND_TAP\x10\x01\x12!\n" +
 	"\x1dTOUCH_GESTURE_KIND_LONG_PRESS\x10\x02\x12\x1c\n" +
-	"\x18TOUCH_GESTURE_KIND_SWIPE\x10\x03*x\n" +
+	"\x18TOUCH_GESTURE_KIND_SWIPE\x10\x03*\x98\x01\n" +
 	"\fSystemAction\x12\x1d\n" +
 	"\x19SYSTEM_ACTION_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12SYSTEM_ACTION_BACK\x10\x01\x12\x16\n" +
 	"\x12SYSTEM_ACTION_HOME\x10\x02\x12\x19\n" +
-	"\x15SYSTEM_ACTION_RECENTS\x10\x03B\xf0\x01\n" +
-	"#io.github.ankidesk.proto.session.v1B\fSessionProtoP\x01ZMgithub.com/Qinwusui/AnkiDesk/server/internal/pb/ankidesk/session/v1;sessionv1\xa2\x02\x03ASX\xaa\x02\x13Ankidesk.Session.V1\xca\x02\x13Ankidesk\\Session\\V1\xe2\x02\x1fAnkidesk\\Session\\V1\\GPBMetadata\xea\x02\x15Ankidesk::Session::V1b\x06proto3"
+	"\x15SYSTEM_ACTION_RECENTS\x10\x03\x12\x1e\n" +
+	"\x1aSYSTEM_ACTION_CTRL_ALT_DEL\x10\x04B\xe8\x01\n" +
+	"$xyz.liusui.ankidesk.proto.session.v1B\fSessionProtoP\x01ZDliusui.xyz/ankidesk/server/internal/pb/ankidesk/session/v1;sessionv1\xa2\x02\x03ASX\xaa\x02\x13Ankidesk.Session.V1\xca\x02\x13Ankidesk\\Session\\V1\xe2\x02\x1fAnkidesk\\Session\\V1\\GPBMetadata\xea\x02\x15Ankidesk::Session::V1b\x06proto3"
 
 var (
 	file_ankidesk_session_v1_session_proto_rawDescOnce sync.Once

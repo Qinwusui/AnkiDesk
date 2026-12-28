@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -36,12 +38,13 @@ type SessionStore interface {
 
 // PGStore backs SessionStore with PostgreSQL queries.
 type PGStore struct {
-	q *db.Queries
+	pool *pgxpool.Pool
+	q    *db.Queries
 }
 
 // NewPGStore returns a PostgreSQL-backed SessionStore.
 func NewPGStore(pool *pgxpool.Pool) *PGStore {
-	return &PGStore{q: db.New(pool)}
+	return &PGStore{pool: pool, q: db.New(pool)}
 }
 
 // CreateSession inserts a new connect_sessions row.
@@ -109,7 +112,35 @@ func (s *PGStore) Audit(ctx context.Context, userID, deviceID, eventType string,
 		}
 		rawMeta = encoded
 	}
-	return s.q.CreateAuditEvent(ctx, db.CreateAuditEventParams{
+	q := s.q
+	if sessionID, ok := meta["session_id"].(string); ok {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		// Same parent -> session order as account deletion. A delayed signal
+		// writer must not recreate another user's audit of a deleted session.
+		if uid.Valid {
+			if err = tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR KEY SHARE`, uid).Scan(&uid); errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
+		var id pgtype.UUID
+		if err = tx.QueryRow(ctx, `SELECT id FROM connect_sessions WHERE id=$1::uuid FOR KEY SHARE`, sessionID).Scan(&id); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		q = s.q.WithTx(tx)
+		if err = q.CreateAuditEvent(ctx, db.CreateAuditEventParams{UserID: uid, DeviceID: did, Type: eventType, Meta: rawMeta}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	return q.CreateAuditEvent(ctx, db.CreateAuditEventParams{
 		UserID:   uid,
 		DeviceID: did,
 		Type:     eventType,

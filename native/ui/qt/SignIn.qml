@@ -8,6 +8,11 @@ Rectangle {
     property bool submitting: false
     property int lastResult: -1
     property int retrySeconds: 0
+    property int registerCooldown: 0
+    property bool captchaDialogOpen: false
+    property int lastCaptchaVerifiedSeq: 0
+    property string pendingRegEmail: ""
+    property string pendingRegSecret: ""
     property bool completed: false
     readonly property bool busy: submitting || snapshot.status === "pending"
     readonly property bool verifying: action === "verify"
@@ -72,13 +77,35 @@ Rectangle {
         else email.edit.forceActiveFocus()
     }
     function applyResult() {
-        if (!completed || snapshot.status === "pending") return
+        if (!completed) return
+        if (snapshot.registerCooldownSeconds !== undefined && snapshot.registerCooldownSeconds > registerCooldown) {
+            registerCooldown = snapshot.registerCooldownSeconds
+        }
+        if (captchaDialogOpen && snapshot.captcha && snapshot.captcha.verifiedSeq > lastCaptchaVerifiedSeq) {
+            lastCaptchaVerifiedSeq = snapshot.captcha.verifiedSeq
+            captchaDialogOpen = false
+            const regEmail = pendingRegEmail
+            const regSecret = pendingRegSecret
+            pendingRegEmail = ""
+            pendingRegSecret = ""
+            if (regEmail && regSecret) {
+                feedback = ""
+                submitting = true
+                bridge.authenticate("register", regEmail, regSecret)
+                secret.edit.clear()
+            }
+            return
+        }
+        if (snapshot.status === "pending") return
         if (snapshot.accountSequence !== undefined) {
             if (lastResult === snapshot.accountSequence) return
             lastResult = snapshot.accountSequence
         }
         submitting = false
         retrySeconds = snapshot.retrySeconds || 0
+        if (snapshot.registerCooldownSeconds !== undefined) {
+            registerCooldown = snapshot.registerCooldownSeconds
+        }
         reviewNonce = ""
         reviewId = ""
         if (snapshot.status === "review-upgrade" && snapshot.review) {
@@ -111,6 +138,9 @@ Rectangle {
             limited: "尝试次数过多，请稍后重试。",
             unavailable: "连接失败，请检查网络后重试。",
             denied: "请求未获批准，请检查输入后重试。",
+            "email-registered": "该邮箱已注册，请直接登录。",
+            "captcha-required": "请先完成滑块拼图验证。",
+            "captcha-failed": "滑块验证未通过，请重试。",
             verification: "请查看邮箱，输入最新的 6 位验证码。"
         }
         feedback = messages[snapshot.accountIssue || snapshot.status] ||
@@ -122,8 +152,16 @@ Rectangle {
         interval: 1000; repeat: true; running: root.retrySeconds > 0
         onTriggered: root.retrySeconds = Math.max(0, root.retrySeconds - 1)
     }
+    Timer {
+        interval: 1000; repeat: true; running: root.registerCooldown > 0
+        onTriggered: root.registerCooldown = Math.max(0, root.registerCooldown - 1)
+    }
     function submit() {
         if (busy || reviewing || retrySeconds || (checking && !snapshot.canUpgrade)) return
+        if (action === "register" && registerCooldown > 0) {
+            feedback = "请等待 " + registerCooldown + " 秒后再重新获取。"
+            return
+        }
         const address = email.edit.text.trim()
         if (!/^[^\s@]+@[^\s@]+$/.test(address) || !secret.edit.text.length) {
             feedback = "请输入有效的邮箱和" + (verifying ? "验证码。" : "密码。")
@@ -135,6 +173,14 @@ Rectangle {
         }
         if (verifying && !/^[0-9]{6}$/.test(secret.edit.text)) {
             feedback = "请输入 6 位数字验证码。"
+            return
+        }
+        if (action === "register" && !snapshot.lab) {
+            pendingRegEmail = address
+            pendingRegSecret = secret.edit.text
+            lastCaptchaVerifiedSeq = snapshot.captcha ? (snapshot.captcha.verifiedSeq || 0) : 0
+            captchaDialogOpen = true
+            bridge.captchaChallenge()
             return
         }
         feedback = ""
@@ -267,8 +313,15 @@ Rectangle {
                 font.pixelSize: 12
             }
             Button {
-                objectName: "submit"; width: parent.width; primary: true; enabled: !root.busy && !root.retrySeconds; opacity: enabled ? 1 : .62
-                label: snapshot.keychainBlocked ? "等待本机授权" : root.busy ? "请稍候…" : root.retrySeconds ? "请在 " + root.retrySeconds + " 秒后重试" : root.checking ? "登录并检查本机" : root.verifying ? "验证并登录" : root.caption
+                objectName: "submit"; width: parent.width; primary: true
+                enabled: !root.busy && !root.retrySeconds && !(root.action === "register" && root.registerCooldown > 0)
+                opacity: enabled ? 1 : .62
+                label: snapshot.keychainBlocked ? "等待本机授权" :
+                       root.busy ? "请稍候…" :
+                       root.retrySeconds ? "请在 " + root.retrySeconds + " 秒后重试" :
+                       (root.action === "register" && root.registerCooldown > 0) ? "请在 " + root.registerCooldown + " 秒后重试" :
+                       root.checking ? "登录并检查本机" :
+                       root.verifying ? "验证并登录" : root.caption
                 onPressed: root.submit()
             }
             Button {
@@ -298,5 +351,21 @@ Rectangle {
             }
             Keys.onEscapePressed: root.decide(false)
         }
+    }
+
+    SliderCaptchaDialog {
+        anchors.fill: parent
+        z: 20
+        visible: root.captchaDialogOpen
+        theme: root.theme
+        captchaState: root.snapshot.captcha || ({})
+        onCancelled: {
+            root.captchaDialogOpen = false
+            root.pendingRegEmail = ""
+            root.pendingRegSecret = ""
+            bridge.captchaDismiss()
+        }
+        onRefreshRequested: bridge.captchaChallenge()
+        onSubmitVerify: (challengeId, x, durationMs, trail) => bridge.captchaVerify(challengeId, x, durationMs, trail)
     }
 }

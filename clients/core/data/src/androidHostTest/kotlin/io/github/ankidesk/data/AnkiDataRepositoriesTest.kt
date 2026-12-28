@@ -1,11 +1,5 @@
 package io.github.ankidesk.data
 
-import io.github.ankidesk.database.DeviceCache
-import io.github.ankidesk.database.createTestDatabase
-import io.github.ankidesk.domain.auth.AnkiError
-import io.github.ankidesk.domain.auth.AnkiException
-import io.github.ankidesk.domain.auth.SessionState
-import io.github.ankidesk.domain.device.DevicePlatform
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
@@ -21,6 +15,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import io.github.ankidesk.database.DeviceCache
+import io.github.ankidesk.database.createTestDatabase
+import io.github.ankidesk.domain.auth.AnkiError
+import io.github.ankidesk.domain.auth.AnkiException
+import io.github.ankidesk.domain.auth.SessionState
+import io.github.ankidesk.domain.device.DevicePlatform
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -256,5 +256,99 @@ class AnkiDataRepositoriesTest {
             assertIs<AnkiError.EmailNotVerified>(ex.error)
             val pending = assertIs<SessionState.VerificationPending>(authRepo.observeSession().first())
             assertEquals("pending@example.com", pending.email)
+        }
+
+    @Test
+    fun alreadyRegisteredEmailThrowsTypedErrorAndStaysSignedOut() =
+        runTest {
+            val engine =
+                MockEngine {
+                    respond(
+                        """{"error":{"code":"email_already_registered","message":"this email address is already registered"}}""",
+                        HttpStatusCode.Conflict,
+                        headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+            val store = InMemorySessionStore()
+            val authRepo = DefaultAuthRepository(AnkiApiClient(createAnkiHttpClient(engine)), store, deviceCache)
+
+            val ex = assertFailsWith<AnkiException> { authRepo.register("existing@example.com", "password123", "zh-CN") }
+            assertEquals(AnkiError.EmailAlreadyRegistered, ex.error)
+            assertIs<SessionState.SignedOut>(authRepo.observeSession().first())
+        }
+
+    @Test
+    fun sliderCaptchaChallengeVerifyAndErrors() =
+        runTest {
+            var stage = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/v1/captcha/challenge" -> {
+                            respond(
+                                """{"challenge_id":"ch-1","width":300,"height":150,"piece_size":48,"y":36,"bg_png":"AA==","piece_png":"AQ==","expires_in":120}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+
+                        "/v1/captcha/verify" -> {
+                            if (stage == 0) {
+                                stage = 1
+                                respond(
+                                    """{"captcha_token":"tok-1","expires_in":180}""",
+                                    HttpStatusCode.OK,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            } else {
+                                respond(
+                                    """{"error":{"code":"captcha_failed","message":"failed"}}""",
+                                    HttpStatusCode.BadRequest,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+
+                        else -> {
+                            respond(
+                                """{"error":{"code":"captcha_required","message":"required"}}""",
+                                HttpStatusCode.BadRequest,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    }
+                }
+            val store = InMemorySessionStore()
+            val authRepo = DefaultAuthRepository(AnkiApiClient(createAnkiHttpClient(engine)), store, deviceCache)
+
+            val ch = authRepo.requestSliderCaptcha("register")
+            assertEquals("ch-1", ch.challengeId)
+            assertEquals(36, ch.y)
+            val token =
+                authRepo.verifySliderCaptcha(
+                    io.github.ankidesk.domain.auth.SliderCaptchaAnswer(
+                        challengeId = ch.challengeId,
+                        x = 120,
+                        durationMs = 450,
+                        trail = listOf(io.github.ankidesk.domain.auth.SliderTrailPoint(0, 0, 0)),
+                    ),
+                )
+            assertEquals("tok-1", token)
+
+            val failEx =
+                assertFailsWith<AnkiException> {
+                    authRepo.verifySliderCaptcha(
+                        io.github.ankidesk.domain.auth.SliderCaptchaAnswer(
+                            challengeId = "ch-1",
+                            x = 10,
+                            durationMs = 450,
+                            trail = emptyList(),
+                        ),
+                    )
+                }
+            assertEquals(AnkiError.CaptchaFailed, failEx.error)
+
+            val reqEx = assertFailsWith<AnkiException> { authRepo.register("new@example.com", "password123", "zh-CN") }
+            assertEquals(AnkiError.CaptchaRequired, reqEx.error)
         }
 }

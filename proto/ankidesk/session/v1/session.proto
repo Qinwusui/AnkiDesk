@@ -83,6 +83,7 @@ message HostCapabilities {
   // Only present when multiple displays were requested in the authenticated
   // video limits and approved individually by the host. Slot 1 is first.
   repeated DisplaySlot displays = 12;
+  bool secure_attention = 13;
 }
 
 // Sent only after a verified grant advertises support. This is a rate ceiling,
@@ -222,6 +223,7 @@ enum SystemAction {
   SYSTEM_ACTION_BACK = 1;
   SYSTEM_ACTION_HOME = 2;
   SYSTEM_ACTION_RECENTS = 3;
+  SYSTEM_ACTION_CTRL_ALT_DEL = 4;
 }
 
 message SystemActionEvent {

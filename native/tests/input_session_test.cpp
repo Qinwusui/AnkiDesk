@@ -6,16 +6,19 @@ namespace i = ad::input;
 static void shortcutMenu() {
     using Target = i::KeyTarget;
     assert(i::keyTarget(true, true, true) == Target::desktop && i::keyTarget(false, false, true) == Target::desktop);
-    for (auto target : {Target::desktop, Target::mac, Target::android, Target::androidNavigation}) {
+    assert(i::keyTarget(false, false, false, true) == Target::desktopSecure);
+    assert(i::keyTarget(false, true, false, true) == Target::mac);
+    assert(i::keyTarget(true, false, true, true) == Target::androidNavigation);
+    for (auto target : {Target::desktop, Target::desktopSecure, Target::mac, Target::android, Target::androidNavigation}) {
         std::vector<i::Event> seen;
         i::ViewerInput remote;
         remote.bind([&](const auto &f) {
             seen.push_back(i::decode(f.pointer, f.bytes));
             return true;
         }, target);
-        assert(!remote.choose(0) && !remote.choose(4) && seen.empty());
+        assert(!remote.choose(0) && !remote.choose(4) && !remote.choose(12) && seen.empty());
         remote.focus(true);
-        assert(!remote.choose(12) && !remote.choose(UINT32_MAX) && remote.good());
+        assert(!remote.choose(13) && !remote.choose(UINT32_MAX) && remote.good());
         for (unsigned j = 0; j < 3; ++j) {
             bool allowed = target == Target::androidNavigation;
             assert(remote.choose(j) == allowed);
@@ -23,6 +26,11 @@ static void shortcutMenu() {
                 assert(std::get<i::System>(seen.back()).action == j + 1);
         }
         assert(seen.size() == (target == Target::androidNavigation ? 3 : 0));
+        const bool sasAllowed = target == Target::desktopSecure;
+        assert(remote.choose(12) == sasAllowed);
+        if (sasAllowed)
+            assert(std::get<i::System>(seen.back()).action == 4);
+        assert(seen.size() == (target == Target::androidNavigation ? 3 : sasAllowed ? 1 : 0));
         const unsigned expected[] = {4, 6, 27, 25, 29, 40, 43, 41, 42};
         auto matches = [&](size_t j, unsigned usage, bool down) {
             auto event = std::get<i::Key>(seen.at(j));
@@ -41,15 +49,34 @@ static void shortcutMenu() {
         }
         remote.key(0xe1, true);
         auto n = seen.size();
-        assert(!remote.choose(3) && !remote.choose(1) && seen.size() == n);
+        assert(!remote.choose(3) && !remote.choose(1) && !remote.choose(12) && seen.size() == n);
         remote.key(0xe1, false);
         remote.button(2, true, i::Position{.75, .5});
-        assert(!remote.choose(6) && !remote.choose(2) && seen.size() == n + 2);
+        assert(!remote.choose(6) && !remote.choose(2) && !remote.choose(12) && seen.size() == n + 2);
         remote.focus(false);
-        assert(!remote.choose(3) && !remote.choose(0) && seen.size() == n + 3);
+        assert(!remote.choose(3) && !remote.choose(0) && !remote.choose(12) && seen.size() == n + 3);
         remote.disconnect();
         remote.focus(true);
-        assert(!remote.choose(3) && !remote.choose(0));
+        assert(!remote.choose(3) && !remote.choose(0) && !remote.choose(12));
+    }
+    // HostInput enforces SAS capability explicitly.
+    for (bool allowSas : {false, true}) {
+        i::Inbox q;
+        i::HostInput host(q, allowSas);
+        unsigned sasCount = 0;
+        host.start([&](const i::Event &e, bool) {
+            if (auto s = std::get_if<i::System>(&e))
+                sasCount += s->action == 4;
+            return true;
+        });
+        q.push(false, i::encode(i::System{4}).bytes);
+        assert(host.drain([] { return true; }));
+        assert(sasCount == (allowSas ? 1u : 0u));
+        host.stop();
+        host.resume();
+        q.push(false, i::encode(i::System{4}).bytes);
+        assert(host.drain([] { return true; }));
+        assert(sasCount == (allowSas ? 2u : 0u));
     }
     // If the second write fails, cleanup only sends releases, never a retry.
     i::ViewerInput broken;

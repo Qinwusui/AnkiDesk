@@ -38,7 +38,7 @@ class WinViewer {
                 swprintf(name + offset, std::size(name) - offset, L"\t%ls%lc",
                          remote.peer() == KeyTarget::mac ? L"⌘" : L"Ctrl+", wchar_t('A' + item->usage - 4));
             }
-            if (GetMenuItemCount(submenu) > 0 && (j == 3 || j == 8))
+            if (GetMenuItemCount(submenu) > 0 && (j == 3 || j == 8 || j == 12))
                 AppendMenuW(submenu, MF_SEPARATOR, 0, nullptr);
             if (!AppendMenuW(submenu, MF_STRING | MF_GRAYED, firstShortcut + 16 * j, name)) {
                 DestroyMenu(submenu);

@@ -38,7 +38,7 @@ if [[ ${1:-all} != viewer ]]; then
   cp openh264-source.txt "$out/licenses/"
   "$d/ziglang/zig" c++ -target aarch64-windows-gnu -std=c++20 -O3 -Wall -Wextra -I"$screen" encode_arm64.cpp \
     "$screen"/lib{encoder,processing,common}.a -luser32 -lmfplat -lole32 -luuid -ld3d11 -ldxgi -o "$video/AnkiDeskEncodeArm64.exe"
-  "$d/cross/c++" "${flags[@]}" -O3 host_windows.cpp ${hostAssets[@]+"${hostAssets[@]}"} "${libs[@]}" -lmfplat -lole32 -luuid -ld3d11 -ldxgi -luser32 -lgdi32 -ldwmapi -o "$video/AnkiDeskHost.exe"
+  "$d/cross/c++" "${flags[@]}" -O3 host_windows.cpp ${hostAssets[@]+"${hostAssets[@]}"} "${libs[@]}" -lmfplat -lole32 -luuid -ld3d11 -ldxgi -luser32 -lgdi32 -ldwmapi -lwtsapi32 -o "$video/AnkiDeskHost.exe"
 fi
 if [[ ${1:-all} != host ]]; then
   decodeFlags=()

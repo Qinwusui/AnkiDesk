@@ -11,6 +11,7 @@
 #else
 #include "share_windows.hpp"
 #include "control_windows.hpp"
+#include "console_worker_windows.hpp"
 #endif
 namespace ctl = ad::control;
 using auth::require;
@@ -123,9 +124,14 @@ struct Host : Channel {
         auto mine = local(false);
         bool relay = connect(init.at("relay").get<bool>());
 #ifndef AD_PATTERN_ONLY
+        const bool serviceHost = init.value("serviceHost", false);
         {
-            auto avail = ad::display::WindowsDisplay::available();
-            init["hostDisplays"] = std::clamp<unsigned>(unsigned(avail.size()), 1u, 3u);
+            if (serviceHost) {
+                init["hostDisplays"] = 1u;
+            } else {
+                auto avail = ad::display::WindowsDisplay::available();
+                init["hostDisplays"] = std::clamp<unsigned>(unsigned(avail.size()), 1u, 3u);
+            }
         }
 #endif
         auto proof = proveDesktop(
@@ -145,14 +151,24 @@ struct Host : Channel {
         notice.relay = relay;
 #endif
         if (init.value("displays", 1u) > 1) {
+#ifndef AD_PATTERN_ONLY
+            if (serviceHost)
+                return;
+#endif
             require(!profile.mode && profile.height == 1080 && profile.fps == 30);
             displaySession(init, proof, mine, theirs);
             return;
         }
 #ifndef AD_PATTERN_ONLY
-        auto displays = ad::display::WindowsDisplay::available();
-        if (displays.empty())
+        if (serviceHost) {
+            runServiceHost(init, proof, mine, theirs, profile, control);
             return;
+        }
+        auto displays = ad::display::WindowsDisplay::available();
+        if (displays.empty()) {
+            std::cerr << "host stop: no active display" << std::endl;
+            return;
+        }
         const auto display = std::move(displays.front());
 #endif
         require(alive());
@@ -393,6 +409,206 @@ struct Host : Channel {
             rtcDeleteTrack(track);
         close();
     }
+#ifndef AD_PATTERN_ONLY
+    void runServiceHost(const Json &init, const ctl::Grant &proof, const std::string &mine,
+                        const std::string &theirs, const ctl::VideoProfile &profile, bool control) {
+        require(alive());
+        releaseViewers(init);
+        require(alive());
+        ad::console::Bridge bridge;
+        bridge.waitInitialDimensions(8s);
+        unsigned sourceWidth = bridge.width(), sourceHeight = bridge.height();
+        ctl::AdaptiveVideo adaptive(profile, sourceWidth, sourceHeight);
+        adaptive.limitKbps(ctl::relayVideoKbps(init.value("budgetRelay", false)));
+        ctl::QualitySample localLoad;
+        auto target = adaptive.target();
+        auto [initialWidth, initialHeight] = adaptive.extent(sourceWidth, sourceHeight);
+        bridge.resize(initialWidth, initialHeight);
+        auto encoder = std::make_unique<video::HostEncoder>(initialWidth, initialHeight, target.fps,
+                                                            target.kbps);
+        ad::input::HostInput events(incoming, /*allowSas=*/control);
+        clipboardReady();
+        sendFrame(proof.viewGrant(initialWidth, initialHeight, control, {}, control));
+        std::cerr << "service-host granted" << std::endl;
+        negotiate(init, mine, theirs, profile);
+        std::cerr << "service-host negotiated" << std::endl;
+        pulse.start(proof.pulseSupported(), true, Clock::now());
+        FrameTimer timer;
+        t::Bytes pendingUnit;
+        auto origin = Clock::now(), next = origin;
+        ad::videoStats::Meter meter;
+        ad::videoStats::Counters counts;
+        counts.width = initialWidth;
+        counts.height = initialHeight;
+        counts.codec = "H264";
+        unsigned tick = 0, fps = target.fps;
+        bool active = false, pausedForHandoff = false;
+        auto transmit = [&](t::View bytes) {
+            auto elapsed =
+                std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - origin).count();
+            if (stoppedByPeer())
+                return;
+            require(alive() && !holding && !pausedForHandoff &&
+                    rtcSetTrackRtpTimestamp(track, base + uint32_t(elapsed * 9 / 100)) >= 0);
+            require(rtcSendMessage(track, reinterpret_cast<const char *>(bytes.data()), int(bytes.size())) >=
+                    0);
+            ++counts.frames;
+            counts.bytes += bytes.size();
+            if (!active) {
+                if (control)
+                    events.start([&](const ad::input::Event &e, bool cleanup) {
+                        return bridge.sendInput(e, cleanup);
+                    });
+                beganSharing();
+                emit({{"op", "active"}, {"control", control}, {"canPause", proof.pulseSupported()}});
+                active = true;
+            }
+        };
+        while (alive()) {
+            stage = "control";
+            bridge.pump();
+            require(active || Clock::now() - origin < 25s);
+            if (pending()) {
+                auto message = readFrame();
+                if (relayDescription(message))
+                    continue;
+                auto packet = ad::wire::single(message, 2);
+                if (packet.tag == 11) {
+                    pulseRead(packet.bytes, [] {});
+                } else if (packet.tag == 8) {
+                    require(ctl::explicitDisconnect(message));
+                    break;
+                } else {
+                    require(active && packet.tag == 10);
+                    auto report = ctl::readReport(packet.bytes, adaptive.enabled());
+                    if (!holding && !pausedForHandoff && report.feedback &&
+                        adaptive.update(Clock::now(), *report.feedback, localLoad, report.fps)) {
+                        target = adaptive.target();
+                        auto [width, height] = adaptive.extent(sourceWidth, sourceHeight);
+                        if (bridge.outputWidth() != width || bridge.outputHeight() != height) {
+                            auto replacement =
+                                std::make_unique<video::HostEncoder>(width, height, target.fps, target.kbps);
+                            bridge.resize(width, height);
+                            encoder = std::move(replacement);
+                            counts.width = width;
+                            counts.height = height;
+                            meter.reset();
+                            localLoad = {};
+                        }
+                        keyframe = true;
+                    }
+                    auto rate = std::min(target.fps, report.fps);
+                    if (rate != fps) {
+                        if (rate > fps)
+                            keyframe = true;
+                        fps = rate;
+                        next = Clock::now();
+                    }
+                }
+            }
+            if (active) {
+                stage = "heartbeat";
+                if (!pulseTick([&](bool paused) {
+                        if (paused || pauseForHandoff) {
+                            events.stop();
+                            encoder->interrupt();
+                        } else {
+                            events.resume();
+                            next = Clock::now();
+                            keyframe = true;
+                        }
+                    }))
+                    break;
+                serviceClipboard(active);
+                if (pauseForHandoff != pausedForHandoff) {
+                    pausedForHandoff = pauseForHandoff;
+                    events.stop();
+                    exchange.suspend(holding || pausedForHandoff);
+                    encoder->interrupt();
+                    if (!pausedForHandoff) {
+                        pulse.rotateInput();
+                        if (!holding)
+                            events.resume();
+                        next = Clock::now();
+                        keyframe = true;
+                    }
+                    emit({{"op", pausedForHandoff ? "handoff-paused" : "handoff-resumed"}});
+                }
+                if (holding || pausedForHandoff) {
+                    meter.reset();
+                    adaptive.suspend();
+                    Sleep(5);
+                    continue;
+                }
+                stage = "input";
+                require(events.drain([&] { return alive(); }));
+            } else {
+                serviceClipboard(false);
+            }
+            if (active) {
+                counts.rtt = pulse.rttMs();
+                counts.implementation = encoder->implementation();
+                counts.availableKbps =
+                    GetTickCount64() - lastEstimate.load() < 4000 ? availableKbps.load() : 0;
+                counts.codecMicros = encoder->codecMicros();
+                if (auto sample = publishVideo(meter, counts)) {
+                    localLoad = *sample;
+                    localLoad.busy = GetTickCount64() - lastInteraction.load() < 1500;
+                }
+            }
+            if (!rtcIsOpen(track)) {
+                Sleep(5);
+                continue;
+            }
+            stage = "encoder";
+            encoder->pump(transmit);
+            if (Clock::now() < next) {
+                if (next - Clock::now() > 6ms)
+                    encoder->poll(transmit);
+                timer.wait(next);
+                continue;
+            }
+            next = std::max(next + std::chrono::microseconds(1000000 / fps), Clock::now());
+            auto pixels = encoder->writable();
+            stage = "capture";
+            bool sizeChanged = false;
+            if (!bridge.next(tick++, keyframe.load(), pixels, sizeChanged)) {
+                if (sizeChanged) {
+                    sourceWidth = bridge.width();
+                    sourceHeight = bridge.height();
+                    adaptive = ctl::AdaptiveVideo(profile, sourceWidth, sourceHeight);
+                    adaptive.limitKbps(ctl::relayVideoKbps(init.value("budgetRelay", false)));
+                    target = adaptive.target();
+                    auto [newW, newH] = adaptive.extent(sourceWidth, sourceHeight);
+                    bridge.resize(newW, newH);
+                    encoder = std::make_unique<video::HostEncoder>(newW, newH, target.fps, target.kbps);
+                    counts.width = newW;
+                    counts.height = newH;
+                    meter.reset();
+                    localLoad = {};
+                    fps = target.fps;
+                    keyframe = true;
+                    next = Clock::now();
+                    continue;
+                }
+                stage = "encoder";
+                encoder->poll(transmit);
+                continue;
+            }
+            pendingUnit.clear();
+            if (encoder->pending())
+                encoder->poll([&](t::View bytes) { pendingUnit.assign(bytes.begin(), bytes.end()); }, 29);
+            if (!alive())
+                break;
+            stage = "submit";
+            encoder->submit(pixels, keyframe.exchange(false), fps, target.kbps, transmit);
+            if (!pendingUnit.empty()) {
+                transmit(pendingUnit);
+                SecureZeroMemory(pendingUnit.data(), pendingUnit.size());
+            }
+        }
+    }
+#endif
 };
 #include "display_host_windows.hpp"
 int main(int argc, char **argv) {
@@ -404,12 +620,22 @@ int main(int argc, char **argv) {
 #endif
         return 0;
     }
+#ifndef AD_PATTERN_ONLY
+    if (argc == 3 && std::string_view(argv[1]) == "--console-worker") {
+        if (sodium_init() < 0)
+            return 64;
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        return ad::console::runWorker(argv[2]);
+    }
+#endif
     if (argc != 1 || sodium_init() < 0)
         return 64;
 #ifndef AD_PATTERN_ONLY
+    DWORD mySession = 0xFFFFFFFFu;
+    const bool inSessionZero = ProcessIdToSessionId(GetCurrentProcessId(), &mySession) && mySession == 0;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    if (!AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
-                                      DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+    if (!inSessionZero && !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),
+                                                        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
         return 64;
 #endif
     _setmode(_fileno(stdout), _O_BINARY);

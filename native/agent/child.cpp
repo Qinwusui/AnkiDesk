@@ -9,6 +9,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
+#include <sddl.h>
+#include <userenv.h>
+#include <wtsapi32.h>
 #else
 #include <Availability.h>
 #include <libproc.h>
@@ -38,12 +41,42 @@ struct HandleGuard {
 struct Child::Impl {
     HandleGuard reader, writer, process, job;
     DWORD pid{};
-    Impl(const fs::path &bin, ChildKind kind) {
+    Impl(const fs::path &bin, ChildKind kind, uint32_t targetSessionId) {
         check(kind == ChildKind::frontend || kind == ChildKind::transfer || kind == ChildKind::viewer ||
               kind == ChildKind::host);
+        const bool crossSessionViewer = kind == ChildKind::viewer && targetSessionId != 0xFFFFFFFFu;
+        HandleGuard userToken;
+        PSECURITY_DESCRIPTOR pipeSd = nullptr;
+        struct SdGuard {
+            PSECURITY_DESCRIPTOR *p;
+            ~SdGuard() {
+                if (*p)
+                    LocalFree(*p);
+            }
+        } sdGuard{&pipeSd};
         SECURITY_ATTRIBUTES sec{sizeof(sec), nullptr, TRUE};
+        if (crossSessionViewer) {
+            HANDLE rawTok = nullptr;
+            check(WTSQueryUserToken(targetSessionId, &rawTok) != FALSE);
+            userToken.h = rawTok;
+            DWORD len = 0;
+            GetTokenInformation(userToken.h, TokenUser, nullptr, 0, &len);
+            check(len > 0 && len <= 4096);
+            std::vector<unsigned char> sidBuf(len);
+            check(GetTokenInformation(userToken.h, TokenUser, sidBuf.data(), len, &len) != FALSE);
+            auto *tu = reinterpret_cast<TOKEN_USER *>(sidBuf.data());
+            LPWSTR sidStr = nullptr;
+            check(ConvertSidToStringSidW(tu->User.Sid, &sidStr) != FALSE);
+            std::wstring sddl = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;";
+            sddl += sidStr;
+            sddl += L")";
+            LocalFree(sidStr);
+            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1,
+                                                                     &pipeSd, nullptr) != FALSE);
+            sec.lpSecurityDescriptor = pipeSd;
+        }
         HandleGuard in, out, err;
-        check(CreatePipe(&in.h, &writer.h, &sec, kind == ChildKind::frontend ? 65536 : 262144) &&
+        check(CreatePipe(&in.h, &writer.h, &sec, kind == ChildKind::frontend ? 131072 : 262144) &&
               CreatePipe(&reader.h, &out.h, &sec, 4096));
         check(SetHandleInformation(writer.h, HANDLE_FLAG_INHERIT, 0) &&
               SetHandleInformation(reader.h, HANDLE_FLAG_INHERIT, 0));
@@ -65,6 +98,8 @@ struct Child::Impl {
         si.StartupInfo.hStdInput = in.h;
         si.StartupInfo.hStdOutput = out.h;
         si.StartupInfo.hStdError = err.h;
+        if (crossSessionViewer)
+            si.StartupInfo.lpDesktop = const_cast<LPWSTR>(L"winsta0\\default");
         // Use the OS architecture, not the emulated Agent's machine type.
         // Keep Qt out of the resident process, including during startup.
         const wchar_t *qtFolder = L"qt";
@@ -97,12 +132,28 @@ struct Child::Impl {
                   SetInformationJobObject(job.h, JobObjectExtendedLimitInformation, &policy, sizeof(policy)));
         }
         PROCESS_INFORMATION pi{};
-        bool ok =
-            UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, allowed,
-                                      sizeof(allowed), nullptr, nullptr) &&
-            CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-                           CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | (media ? CREATE_SUSPENDED : 0),
-                           nullptr, bin.c_str(), &si.StartupInfo, &pi);
+        LPVOID envBlock = nullptr;
+        struct EnvGuard {
+            LPVOID *e;
+            ~EnvGuard() {
+                if (*e)
+                    DestroyEnvironmentBlock(*e);
+            }
+        } envGuard{&envBlock};
+        bool ok = UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, allowed,
+                                            sizeof(allowed), nullptr, nullptr) != FALSE;
+        if (ok && crossSessionViewer) {
+            CreateEnvironmentBlock(&envBlock, userToken.h, FALSE);
+            ok = CreateProcessAsUserW(
+                     userToken.h, exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                     CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED |
+                         (envBlock ? CREATE_UNICODE_ENVIRONMENT : 0),
+                     envBlock, bin.c_str(), &si.StartupInfo, &pi) != FALSE;
+        } else if (ok) {
+            ok = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
+                                CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | (media ? CREATE_SUSPENDED : 0),
+                                nullptr, bin.c_str(), &si.StartupInfo, &pi) != FALSE;
+        }
         DeleteProcThreadAttributeList(si.lpAttributeList);
         check(ok);
         process.h = pi.hProcess;
@@ -155,7 +206,7 @@ struct Child::Impl {
     pid_t pid{};
     int fd = -1;
     bool reaped = false, readClosed = false;
-    Impl(const fs::path &bin, ChildKind kind) {
+    Impl(const fs::path &bin, ChildKind kind, uint32_t) {
         const char *name = nullptr;
         switch (kind) {
         case ChildKind::frontend:
@@ -235,7 +286,8 @@ struct Child::Impl {
     }
 };
 #endif
-Child::Child(const fs::path &bin, ChildKind what) : proc(std::make_unique<Impl>(bin, what)), kind(what) {}
+Child::Child(const fs::path &bin, ChildKind what, uint32_t targetSessionId)
+    : proc(std::make_unique<Impl>(bin, what, targetSessionId)), kind(what) {}
 Child::~Child() {
     sodium_memzero(pending.data(), pending.size());
     sodium_memzero(input.data(), input.size());
@@ -300,7 +352,7 @@ void Child::send(std::string msg) {
         std::string &value;
         ~ClearMessage() { sodium_memzero(value.data(), value.size()); }
     } clear{msg};
-    check(pending.empty() && msg.size() < (kind == ChildKind::frontend ? 32768 : 131072));
+    check(pending.empty() && msg.size() < 131072);
     // Allocate the framed buffer before copying secrets. Appending a newline
     // to a moved JSON string could reallocate and free an unwiped password.
     pending.resize(msg.size() + 1);

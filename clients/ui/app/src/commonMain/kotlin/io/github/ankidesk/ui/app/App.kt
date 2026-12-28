@@ -363,6 +363,8 @@ private fun AuthDestination(
                 initialPendingEmail = pendingEmail,
                 initialIsZh = isZh,
                 scope = scope,
+                requestSliderCaptcha = graph.requestSliderCaptcha,
+                verifySliderCaptcha = graph.verifySliderCaptcha,
             )
         }
     DisposableEffect(store) { onDispose { store.close() } }

@@ -8,6 +8,12 @@ sealed interface AnkiError {
 
     data class EmailNotVerified(val email: String) : AnkiError
 
+    data object EmailAlreadyRegistered : AnkiError
+
+    data object CaptchaRequired : AnkiError
+
+    data object CaptchaFailed : AnkiError
+
     data object InvalidVerificationCode : AnkiError
 
     data class RateLimited(val retryAfterSeconds: Long) : AnkiError

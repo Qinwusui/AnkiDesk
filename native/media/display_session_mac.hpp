@@ -825,7 +825,7 @@ static void viewer(Json &init, DesktopEndpoint *ep, RTCPeerConnection *pc, RTCMe
                 if (!holding && !state.waiting()) {
                     require(pane.renderer->frames || pane.awaitingFrame || mini || Clock::now() < deadline);
                     if (!mosaic && pane.ready())
-                        pane.allow(ep, i, control, ad::input::keyTarget(false, init.value("peerMac", false), false), {});
+                        pane.allow(ep, i, control, ad::input::keyTarget(false, init.value("peerMac", false), false, proof.secureAttentionAllowed()), {});
                 }
 #ifdef AD_PATTERN_ONLY
                 auto now = pane.renderer->changed.load();
@@ -858,7 +858,7 @@ static void viewer(Json &init, DesktopEndpoint *ep, RTCPeerConnection *pc, RTCMe
                     if (visible & (1u << i))
                         ready = ready && windows[i].ready();
                 if (ready && mosaic)
-                    windows[0].allow(ep, 0, control, ad::input::keyTarget(false, init.value("peerMac", false), false), mosaic);
+                    windows[0].allow(ep, 0, control, ad::input::keyTarget(false, init.value("peerMac", false), false, proof.secureAttentionAllowed()), mosaic);
                 if (ready && recorded != state.revision()) {
                     recorded = state.revision();
                     unsigned mode = mosaic ? 2 : std::popcount(visible) > 1 ? 1 : 0;

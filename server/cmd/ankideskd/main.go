@@ -22,6 +22,7 @@ import (
 
 	"github.com/Qinwusui/AnkiDesk/server/internal/account"
 	"github.com/Qinwusui/AnkiDesk/server/internal/auth"
+	"github.com/Qinwusui/AnkiDesk/server/internal/captcha"
 	"github.com/Qinwusui/AnkiDesk/server/internal/config"
 	"github.com/Qinwusui/AnkiDesk/server/internal/device"
 	"github.com/Qinwusui/AnkiDesk/server/internal/httpapi"
@@ -104,12 +105,14 @@ func serve(cfg config.Config, logger *slog.Logger) error {
 
 	pres := presence.NewRedisStore(st.Redis)
 	limiter := ratelimit.NewRedisLimiter(st.Redis)
+	captchaSvc := captcha.NewService(captcha.NewRedisStore(st.Redis), limiter)
 	accounts, err := account.New(account.Config{
 		Pool:     st.DB,
 		Hasher:   auth.DefaultPasswordHasher(),
 		Tokens:   auth.NewTokenManager(cfg.JWTPrivateKey, accessTokenTTL),
 		Mail:     selectMailer(cfg, logger),
 		Limiter:  limiter,
+		Captcha:  captchaSvc,
 		Presence: pres,
 		Logger:   logger,
 	})
@@ -182,6 +185,7 @@ func serve(cfg config.Config, logger *slog.Logger) error {
 		defer func() { cancel(); <-done }()
 	}
 	devices.SetOnChange(hub.NotifyDeviceChanged)
+	accounts.SetOnDeviceDeleted(hub.NotifyDeviceChanged)
 	if cfg.TURNControlAddr != "" {
 		control := &http.Server{Addr: cfg.TURNControlAddr,
 			Handler:           turnsrv.SessionHandler(cfg.TURNControlToken, hub.IsSessionAccepted),
@@ -207,6 +211,7 @@ func serve(cfg config.Config, logger *slog.Logger) error {
 			Version:        version,
 			Ready:          st.Ready,
 			Accounts:       accounts,
+			Captcha:        captchaSvc,
 			Devices:        devices,
 			Signal:         hub,
 			TrustedProxies: cfg.TrustedProxies,

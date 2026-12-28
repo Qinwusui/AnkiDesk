@@ -1,4 +1,5 @@
 #include "identity.hpp"
+#include "proxy.hpp"
 #include "transport.hpp"
 #include "../session/cpace.hpp"
 #include <nlohmann/json.hpp>
@@ -803,4 +804,210 @@ void Vault::clear() {
     retireJournal();
     generation.clear();
 }
+#ifdef _WIN32
+namespace {
+constexpr char handoffEntropy[] = "AnkiDesk/service-migration/v1";
+void secureRemoveFile(const fs::path &path) noexcept {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || fs::is_symlink(path, ec)) {
+        fs::remove(path, ec);
+        return;
+    }
+    auto size = fs::file_size(path, ec);
+    if (!ec && size > 0 && size <= 512 * 1024) {
+        Bytes zeros(size_t(size), 0);
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(h, zeros.data(), DWORD(zeros.size()), &written, nullptr);
+            FlushFileBuffers(h);
+            CloseHandle(h);
+        }
+    }
+    fs::remove(path, ec);
+}
+} // namespace
+bool exportServiceHandoff(const Identity &id, const proxy::Config &proxyCfg, const fs::path &destFile) {
+    try {
+        if (!auth::uuid(id.user) || !auth::uuid(id.device) || id.refresh.empty())
+            return false;
+        Json obj{{"version", 1},
+                 {"user", id.user},
+                 {"device", id.device},
+                 {"refresh", id.refresh},
+                 {"seed", Json::binary(Bytes(id.seed.begin(), id.seed.end()))},
+                 {"defaultDownloadDir", id.defaultDownloadDir},
+                 {"autoClipboard", id.autoClipboard},
+                 {"video",
+                  {{"height", id.quality.height},
+                   {"fps", id.quality.fps},
+                   {"mode", id.quality.mode},
+                   {"codec", id.preferredCodec},
+                   {"softwareOnly", id.softwareVideo}}},
+                 {"viewBudget", {{"mib", id.budget.mib}, {"limit", id.budget.limit}}},
+                 {"fileLimits", {{"upload", id.fileLimits.upload}, {"download", id.fileLimits.download}}}};
+        auto permanent = id.access.permanent.get();
+        obj["desktopAccess"] = {{"force", id.access.force},
+                                {"permanent", std::string(reinterpret_cast<const char *>(permanent.data()),
+                                                          permanent.size())}};
+        Json savedMap = Json::object();
+        for (const auto &[peer, entry] : id.savedPasswords) {
+            auto raw = entry.get();
+            savedMap[peer] = std::string(reinterpret_cast<const char *>(raw.data()), raw.size());
+        }
+        obj["savedPasswords"] = std::move(savedMap);
+        obj["proxy"] = {{"mode", proxy::modeName(proxyCfg.mode)},
+                        {"host", proxyCfg.host},
+                        {"port", proxyCfg.port},
+                        {"username", proxyCfg.username},
+                        {"password", proxyCfg.password}};
+        auto plain = Json::to_cbor(obj);
+        auto &permStr = obj["desktopAccess"]["permanent"].get_ref<std::string &>();
+        sodium_memzero(permStr.data(), permStr.size());
+        for (auto &[k, v] : obj["savedPasswords"].items()) {
+            (void)k;
+            auto &s = v.get_ref<std::string &>();
+            sodium_memzero(s.data(), s.size());
+        }
+        auto &pxPass = obj["proxy"]["password"].get_ref<std::string &>();
+        sodium_memzero(pxPass.data(), pxPass.size());
+        Wipe wipePlain{plain};
+
+        DATA_BLOB in{DWORD(plain.size()), plain.data()},
+            entropy{DWORD(sizeof(handoffEntropy) - 1),
+                    reinterpret_cast<BYTE *>(const_cast<char *>(handoffEntropy))},
+            out{};
+        if (!CryptProtectData(&in, L"AnkiDesk Service Migration", &entropy, nullptr, nullptr,
+                              CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN, &out))
+            return false;
+        Bytes sealed(out.pbData, out.pbData + out.cbData);
+        SecureZeroMemory(out.pbData, out.cbData);
+        LocalFree(out.pbData);
+
+        const auto tmp = destFile.wstring() + L"." + std::to_wstring(randombytes_random());
+        HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+                               nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+            return false;
+        DWORD written = 0;
+        bool ok = WriteFile(h, sealed.data(), DWORD(sealed.size()), &written, nullptr) &&
+                  written == sealed.size() && FlushFileBuffers(h);
+        CloseHandle(h);
+        if (!ok || !MoveFileExW(tmp.c_str(), destFile.c_str(),
+                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmp.c_str());
+            return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+bool importServiceHandoff(Vault &vault, Identity &id, const fs::path &handoffFile,
+                          const fs::path &proxyDir) {
+    struct Cleanup {
+        const fs::path &p;
+        ~Cleanup() { secureRemoveFile(p); }
+    } cleanup{handoffFile};
+    try {
+        std::error_code ec;
+        if (fs::is_symlink(handoffFile, ec) || !fs::is_regular_file(handoffFile, ec))
+            return false;
+        if (GetFileAttributesW(handoffFile.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT)
+            return false;
+        auto sz = fs::file_size(handoffFile, ec);
+        if (ec || sz == 0 || sz > 256 * 1024)
+            return false;
+        Bytes sealed(static_cast<size_t>(sz));
+        std::ifstream inFile(handoffFile, std::ios::binary);
+        if (!inFile.read(reinterpret_cast<char *>(sealed.data()), sealed.size()))
+            return false;
+
+        DATA_BLOB in{DWORD(sealed.size()), sealed.data()},
+            entropy{DWORD(sizeof(handoffEntropy) - 1),
+                    reinterpret_cast<BYTE *>(const_cast<char *>(handoffEntropy))},
+            out{};
+        if (!CryptUnprotectData(&in, nullptr, &entropy, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+            return false;
+        Bytes plain(out.pbData, out.pbData + out.cbData);
+        SecureZeroMemory(out.pbData, out.cbData);
+        LocalFree(out.pbData);
+        Wipe wipePlain{plain};
+
+        auto obj = Json::from_cbor(plain);
+        if (obj.value("version", 0) != 1)
+            return false;
+        const auto &seedBin = obj.at("seed").get_binary();
+        if (seedBin.size() != id.seed.size())
+            return false;
+        std::string user = obj.at("user").get<std::string>();
+        std::string device = obj.at("device").get<std::string>();
+        std::string refresh = obj.at("refresh").get<std::string>();
+        if (!auth::uuid(user) || !auth::uuid(device) || !validRefresh(refresh))
+            return false;
+        std::copy(seedBin.begin(), seedBin.end(), id.seed.begin());
+        id.user = std::move(user);
+        id.device = std::move(device);
+        id.refresh = std::move(refresh);
+        id.defaultDownloadDir = obj.value("defaultDownloadDir", std::string{});
+        id.autoClipboard = obj.value("autoClipboard", true);
+        if (obj.contains("video")) {
+            const auto &v = obj.at("video");
+            control::VideoProfile next{v.value("height", 1080u), v.value("fps", 30u), v.value("mode", 1u)};
+            if (next.valid())
+                id.quality = next;
+        }
+        if (obj.contains("viewBudget")) {
+            const auto &b = obj.at("viewBudget");
+            ViewBudget vb{b.value("mib", 1024u), b.value("limit", 0u)};
+            if (vb.valid())
+                id.budget = vb;
+        }
+        if (obj.contains("fileLimits")) {
+            const auto &l = obj.at("fileLimits");
+            uint64_t up = l.value("upload", uint64_t{0}), down = l.value("download", uint64_t{0});
+            if (transfer::FileLimits::valid(up) && transfer::FileLimits::valid(down))
+                id.fileLimits = {up, down};
+        }
+        if (obj.contains("desktopAccess")) {
+            auto &da = obj.at("desktopAccess");
+            auto &pw = da.at("permanent").get_ref<std::string &>();
+            bool force = da.value("force", false);
+            if (pw.empty() || AccessSecret::valid(pw, true))
+                id.access.configure(pw, force);
+            sodium_memzero(pw.data(), pw.size());
+        }
+        id.savedPasswords.clear();
+        if (obj.contains("savedPasswords") && obj.at("savedPasswords").is_object()) {
+            for (auto &[peer, entry] : obj.at("savedPasswords").items()) {
+                if (auth::uuid(peer) && peer != id.device && entry.is_string() &&
+                    id.savedPasswords.size() < 64) {
+                    auto &val = entry.get_ref<std::string &>();
+                    if (AccessSecret::valid(val, false))
+                        id.savedPasswords[peer].set(val);
+                    sodium_memzero(val.data(), val.size());
+                }
+            }
+        }
+        vault.save(id);
+        if (obj.contains("proxy") && obj.at("proxy").is_object()) {
+            auto &p = obj.at("proxy");
+            proxy::Config cfg;
+            cfg.mode = proxy::parseMode(p.value("mode", "direct"));
+            cfg.host = p.value("host", std::string{});
+            cfg.port = uint16_t(std::clamp(p.value("port", 0), 0, 65535));
+            cfg.username = p.value("username", std::string{});
+            auto &pw = p["password"].get_ref<std::string &>();
+            cfg.password = pw;
+            cfg.hasPassword = !pw.empty();
+            sodium_memzero(pw.data(), pw.size());
+            proxy::saveConfig(proxyDir, cfg, false);
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+#endif
 } // namespace ad

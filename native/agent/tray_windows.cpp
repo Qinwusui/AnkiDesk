@@ -211,7 +211,7 @@ int ad::tray(State &state, std::function<void()> work) {
             break;
         t.registered = Shell_NotifyIconW(NIM_ADD, &t.icon) || Shell_NotifyIconW(NIM_MODIFY, &t.icon);
     }
-    if (state.quit || !t.registered || !SetTimer(h, 1, 500, nullptr)) {
+    if (state.quit || !t.registered || !SetTimer(h, 1, 150, nullptr)) {
         if (t.registered)
             Shell_NotifyIconW(NIM_DELETE, &t.icon);
         DestroyWindow(h);
@@ -225,6 +225,13 @@ int ad::tray(State &state, std::function<void()> work) {
         return 2;
     }
     login::present(state, state.loginLaunch);
+#ifndef AD_TEST_ORIGIN
+    {
+        login::Apartment apartment;
+        state.loginStatus =
+            SUCCEEDED(apartment.result) ? login::settings().read() : login::Status::unavailable;
+    }
+#endif
     std::thread worker(std::move(work));
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

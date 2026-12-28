@@ -49,7 +49,7 @@ inline auth::View associated(View bytes) {
 // The media process needs only authenticated capabilities. A password proof
 // is computed by the Agent; it never delegates a reusable key to the renderer.
 class Grant {
-    bool accepted, pulse, demand = false, received = false, systemActions = false;
+    bool accepted, pulse, demand = false, received = false, systemActions = false, secureAttention = false;
     DisplayLayout layout;
 
   public:
@@ -70,10 +70,14 @@ class Grant {
         auto capabilities = single(result, 2, 4).bytes;
         require(single(capabilities, 0, 1).value == 1);
         bool seen[7]{}, has[7]{};
-        bool echo = false;
+        bool echo = false, seenSecure = false, hasSecure = false;
         Reader caps(capabilities);
         while (auto field = caps.next()) {
-            if (field->tag == 12) {
+            if (field->tag == 13) {
+                require(field->type == 0 && field->value <= 1 && !seenSecure);
+                seenSecure = true;
+                hasSecure = field->value == 1;
+            } else if (field->tag == 12) {
                 require(expectedDisplays > 1 && field->type == 2 && layout.size() < 3);
                 layout.push_back(DisplaySlot::parse(field->bytes));
             } else if (field->tag == 11) {
@@ -97,21 +101,26 @@ class Grant {
         pulse = echo;
         const bool control = has[2] && has[3] && has[5];
         systemActions = control && expectedDisplays == 1 && has[6];
+        secureAttention = control && hasSecure;
         return control;
     }
     bool navigationAllowed(bool android) const { return android && received && verified() && systemActions; }
+    bool secureAttentionAllowed() const { return received && verified() && secureAttention; }
     bool pulseSupported() const { return verified() && pulse; }
     bool demandSupported() const { return verified() && demand; }
     bool verified() const { return accepted; }
     Bytes viewGrant(unsigned width, unsigned height, bool allowInput = false,
-                    const DisplayLayout &screens = {}) const {
+                    const DisplayLayout &screens = {}, bool allowSecureAttention = false) const {
         require(verified() && !received && width >= 2 && height >= 2 && width <= 8192 && height <= 8192);
         // Do not advertise input capabilities for view-only sessions.
         auto grants = number(1, 1);
         if (pulse)
             grants += number(11, 1);
-        if (allowInput)
+        if (allowInput) {
             grants += number(2, 1) + number(3, 1) + number(5, 1);
+            if (allowSecureAttention)
+                grants += number(13, 1);
+        }
         grants += number(7, width) + number(8, height) + number(10, 1);
         if (!screens.empty()) {
             require(pulse);
@@ -259,9 +268,9 @@ class Handshake {
     }
     bool pulseSupported() const { return verified() && pulse; }
     bool demandSupported() const { return verified() && demand; }
-    Bytes viewGrant(unsigned w, unsigned h, bool control = false) const {
+    Bytes viewGrant(unsigned w, unsigned h, bool control = false, bool allowSecureAttention = false) const {
         require(verified() && role == auth::Role::responder);
-        return Grant(true, pulse).viewGrant(w, h, control);
+        return Grant(true, pulse).viewGrant(w, h, control, {}, allowSecureAttention);
     }
 };
 inline Bytes description(bool offer, View sdp) { return data(5, number(1, offer ? 1 : 2) + data(2, sdp)); }

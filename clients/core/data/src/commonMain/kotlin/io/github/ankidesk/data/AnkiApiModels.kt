@@ -4,7 +4,41 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
-internal data class CredentialsRequestDto(val email: String, val password: String, val locale: String? = null)
+internal data class CredentialsRequestDto(
+    val email: String,
+    val password: String,
+    val locale: String? = null,
+    @SerialName("captcha_token") val captchaToken: String? = null,
+)
+
+@Serializable
+internal data class CaptchaChallengeRequestDto(val purpose: String)
+
+@Serializable
+internal data class CaptchaChallengeResponseDto(
+    @SerialName("challenge_id") val challengeId: String,
+    val width: Int,
+    val height: Int,
+    @SerialName("piece_size") val pieceSize: Int,
+    val y: Int,
+    @SerialName("bg_png") val bgPng: String,
+    @SerialName("piece_png") val piecePng: String,
+    @SerialName("expires_in") val expiresIn: Int,
+)
+
+@Serializable
+internal data class CaptchaVerifyRequestDto(
+    @SerialName("challenge_id") val challengeId: String,
+    val x: Int,
+    @SerialName("duration_ms") val durationMs: Long,
+    val trail: List<List<Int>>,
+)
+
+@Serializable
+internal data class CaptchaVerifyResponseDto(
+    @SerialName("captcha_token") val captchaToken: String,
+    @SerialName("expires_in") val expiresIn: Int,
+)
 
 @Serializable
 internal data class VerifyEmailRequestDto(val email: String, val code: String)

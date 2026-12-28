@@ -66,3 +66,19 @@ schema per test, apply migrations 3/4 there with a minimal users fixture, and
 drop only that schema. They exercise SQL, multi-instance slot contention,
 issuance races, outage/recovery, policy thresholds, admin and audit atomicity,
 credential rotation, orphan retries, expiry, and unreadable database state.
+
+### Free-access abuse controls
+
+After peer acceptance and **before** the first paid credential request, signaling
+checks both verified accounts, independent signed device keys and active device
+ownership; the ledger independently rechecks the initiating account. New starts
+(including failed-direct retries and proxy requests) share Redis windows: 8 per
+initiator, 12 per initiator public key, 40 per source IPv4/IPv6 /64, and 100
+site-wide per minute. These provisional thresholds limit starts, not bytes or
+normal renewals. Missing identity or unavailable counters deny new starts;
+P2P and credential revocation remain available. No automatic account ban based
+on shared networks, a key seen on multiple accounts or a client-supplied value.
+Run `python3 scripts/relay-abuse-report.py` from the private checkout for an
+aggregate 24-hour review. Check tests and deployment history before escalation.
+A verified mailbox and possession of a device key are **not** proof of unique
+human identity. Supplier traffic is account-wide, not a per-user byte meter.

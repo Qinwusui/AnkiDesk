@@ -33,6 +33,11 @@ int main() {
     expect(login, 403, pending, Issue::verification);
     expect(verify, 403, pending, Issue::denied);
     expect(login, 401, pending, Issue::denied);
+    expect(reg, 409, R"({"error":{"code":"email_already_registered"}})", Issue::emailRegistered);
+    expect(login, 409, R"({"error":{"code":"email_already_registered"}})", Issue::denied);
+    expect(reg, 400, R"({"error":{"code":"email_already_registered"}})", Issue::denied);
+    expect(reg, 400, R"({"error":{"code":"captcha_required"}})", Issue::captchaRequired);
+    expect(login, 400, R"({"error":{"code":"captcha_required"}})", Issue::denied);
     expect(login, 401, R"({"error":{"code":"invalid_credentials"}})", Issue::credentials);
     expect(reg, 400, R"({"error":{"code":"invalid_input","field":"password"}})", Issue::password);
     expect(login, 400, R"({"error":{"code":"invalid_input","field":"email"}})", Issue::email);

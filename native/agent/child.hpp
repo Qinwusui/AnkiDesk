@@ -16,7 +16,8 @@ class Child {
     void flush();
 
   public:
-    explicit Child(const std::filesystem::path &bin, ChildKind kind = ChildKind::frontend);
+    explicit Child(const std::filesystem::path &bin, ChildKind kind = ChildKind::frontend,
+                   uint32_t targetSessionId = 0xFFFFFFFFu);
     bool writable() const { return pending.empty(); }
     Child(const Child &) = delete;
     ~Child();

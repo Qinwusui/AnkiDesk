@@ -11,6 +11,7 @@ import io.github.ankidesk.data.IosProxyBridgeHolder
 import io.github.ankidesk.data.IosProxyStore
 import platform.Foundation.NSURLSessionConfiguration
 import io.github.ankidesk.domain.auth.SessionState
+import io.github.ankidesk.domain.auth.SliderTrailPoint
 import io.github.ankidesk.domain.session.ProxyConfig
 import io.github.ankidesk.domain.session.ProxyMode
 import io.github.ankidesk.domain.session.RemoteSessionPhase
@@ -24,7 +25,25 @@ import io.github.ankidesk.feature.session.SessionIntent
 import io.github.ankidesk.ui.designsystem.AnkiAppRoot
 
 class IosDevice(val id: String, val name: String, val original: String, val platform: String, val online: Boolean, val local: Boolean)
-class IosAccount(val mode: String, val email: String, val busy: Boolean, val message: String?)
+class IosCaptchaChallenge(
+    val challengeId: String,
+    val width: Int,
+    val height: Int,
+    val pieceSize: Int,
+    val y: Int,
+    val bgPng: String,
+    val piecePng: String,
+)
+class IosAccount(
+    val mode: String,
+    val email: String,
+    val busy: Boolean,
+    val message: String?,
+    val cooldownSeconds: Int = 0,
+    val captcha: IosCaptchaChallenge? = null,
+    val captchaLoading: Boolean = false,
+    val captchaError: String? = null,
+)
 class IosDevices(val rows: List<IosDevice>, val loading: Boolean, val issue: String?)
 class IosProxyState(
     val mode: String,
@@ -151,10 +170,35 @@ class IosClient(media: IosMedia, private val observer: IosObserver) {
 
     private suspend fun signedOut(state: SessionState) {
         observer.devices(IosDevices(emptyList(), false, null))
-        val store = AuthStore(graph.registerAccount, graph.verifyEmail, graph.login, (state as? SessionState.VerificationPending)?.email, chinese, scope)
+        val store =
+            AuthStore(
+                registerAccount = graph.registerAccount,
+                verifyEmail = graph.verifyEmail,
+                login = graph.login,
+                initialPendingEmail = (state as? SessionState.VerificationPending)?.email,
+                initialIsZh = chinese,
+                scope = scope,
+                requestSliderCaptcha = graph.requestSliderCaptcha,
+                verifySliderCaptcha = graph.verifySliderCaptcha,
+            )
         auth = store
         try {
-            store.state.collect { observer.account(IosAccount(it.mode.name, it.email, it.busy, it.errorMessage ?: it.infoMessage)) }
+            store.state.collect {
+                observer.account(
+                    IosAccount(
+                        mode = it.mode.name,
+                        email = it.email,
+                        busy = it.busy,
+                        message = it.errorMessage ?: it.infoMessage,
+                        cooldownSeconds = it.cooldownSeconds,
+                        captcha = it.captchaChallenge?.let { ch ->
+                            IosCaptchaChallenge(ch.challengeId, ch.width, ch.height, ch.pieceSize, ch.y, ch.bgPng, ch.piecePng)
+                        },
+                        captchaLoading = it.captchaLoading,
+                        captchaError = it.captchaError,
+                    ),
+                )
+            }
         } finally { auth = null; store.close() }
     }
 
@@ -183,6 +227,25 @@ class IosClient(media: IosMedia, private val observer: IosObserver) {
             dispatch(AuthIntent.UpdateCode(code)); dispatch(AuthIntent.Submit)
         }
     }
+    fun submitCaptcha(x: Int, durationMs: Long, trailCsv: String) {
+        val points =
+            trailCsv
+                .split(';')
+                .mapNotNull { seg ->
+                    val p = seg.split(',')
+                    if (p.size == 3) {
+                        val dx = p[0].toIntOrNull()
+                        val dy = p[1].toIntOrNull()
+                        val dt = p[2].toIntOrNull()
+                        if (dx != null && dy != null && dt != null) SliderTrailPoint(dx, dy, dt) else null
+                    } else {
+                        null
+                    }
+                }
+        auth?.dispatch(AuthIntent.SubmitCaptcha(x, durationMs, points))
+    }
+    fun refreshCaptcha() { auth?.dispatch(AuthIntent.RefreshCaptcha) }
+    fun dismissCaptcha() { auth?.dispatch(AuthIntent.DismissCaptcha) }
     fun refresh() { devices?.dispatch(DevicesIntent.Refresh) }
     fun signOut() { devices?.dispatch(DevicesIntent.SignOut) }
     fun revoke(id: String) { devices?.dispatch(DevicesIntent.RevokeDevice(id)) }

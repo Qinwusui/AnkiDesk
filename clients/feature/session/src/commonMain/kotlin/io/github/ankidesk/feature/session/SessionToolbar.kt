@@ -307,6 +307,9 @@ private fun SessionActions(
             SessionControl(strings.actionHome, { onIntent(SessionIntent.SystemAction(RemoteSystemAction.Home)) })
             SessionControl(strings.actionRecents, { onIntent(SessionIntent.SystemAction(RemoteSystemAction.Recents)) })
         }
+        if (state.remote.capabilities.secureAttention) {
+            SessionControl(strings.actionCtrlAltDel, { onIntent(SessionIntent.SystemAction(RemoteSystemAction.CtrlAltDel)) })
+        }
         exchange?.invoke()
         SessionControl(strings.fit, { onIntent(SessionIntent.ResetView) })
         if (trackpad) {
@@ -664,6 +667,9 @@ internal fun SessionFloatingBall(
                             SessionControl(strings.actionBack, { onIntent(SessionIntent.SystemAction(RemoteSystemAction.Back)) })
                             SessionControl(strings.actionHome, { onIntent(SessionIntent.SystemAction(RemoteSystemAction.Home)) })
                             SessionControl(strings.actionRecents, { onIntent(SessionIntent.SystemAction(RemoteSystemAction.Recents)) })
+                        }
+                        if (state.remote.capabilities.secureAttention) {
+                            SessionControl(strings.actionCtrlAltDel, { onIntent(SessionIntent.SystemAction(RemoteSystemAction.CtrlAltDel)) })
                         }
                         Box(Modifier.weight(1f))
                         SessionControl(strings.disconnectButton, { onIntent(SessionIntent.Disconnect) }, danger = true)

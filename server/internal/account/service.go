@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Qinwusui/AnkiDesk/server/internal/auth"
+	"github.com/Qinwusui/AnkiDesk/server/internal/captcha"
 	"github.com/Qinwusui/AnkiDesk/server/internal/mail"
 	"github.com/Qinwusui/AnkiDesk/server/internal/presence"
 	"github.com/Qinwusui/AnkiDesk/server/internal/ratelimit"
@@ -29,6 +30,7 @@ import (
 const (
 	purposeVerifyEmail = "verify_email"
 	codeTTL            = 15 * time.Minute
+	codeCooldown       = 60 * time.Second
 	refreshTTL         = 60 * 24 * time.Hour
 
 	registerLimit = 5
@@ -41,10 +43,12 @@ const (
 
 // Service sentinel errors mapped by the HTTP layer.
 var (
-	ErrInvalidCredentials = errors.New("account: invalid email or password")
-	ErrEmailNotVerified   = errors.New("account: email address is not verified")
-	ErrInvalidCode        = errors.New("account: invalid or expired code")
-	ErrInvalidToken       = errors.New("account: invalid or expired token")
+	ErrInvalidCredentials     = errors.New("account: invalid email or password")
+	ErrEmailNotVerified       = errors.New("account: email address is not verified")
+	ErrEmailAlreadyRegistered = errors.New("account: email address is already registered")
+	ErrCaptchaRequired        = errors.New("account: human verification is required")
+	ErrInvalidCode            = errors.New("account: invalid or expired code")
+	ErrInvalidToken           = errors.New("account: invalid or expired token")
 )
 
 // InputError reports a field-level validation failure.
@@ -80,10 +84,11 @@ type Tokens struct {
 
 // RegisterInput carries sign-up fields and client IP.
 type RegisterInput struct {
-	Email    string
-	Password string
-	Locale   string
-	IP       netip.Addr
+	Email        string
+	Password     string
+	Locale       string
+	CaptchaToken string
+	IP           netip.Addr
 }
 
 // Config configures an account Service.
@@ -93,21 +98,24 @@ type Config struct {
 	Tokens   *auth.TokenManager
 	Mail     mail.Sender
 	Limiter  ratelimit.Limiter
+	Captcha  captcha.Verifier
 	Presence presence.Store
 	Logger   *slog.Logger
 }
 
 // Service manages registration, verification, sign-in, and token rotation.
 type Service struct {
-	pool      *pgxpool.Pool
-	q         *db.Queries
-	hasher    auth.PasswordHasher
-	tokens    *auth.TokenManager
-	mail      mail.Sender
-	limiter   ratelimit.Limiter
-	presence  presence.Store
-	log       *slog.Logger
-	dummyHash string
+	pool            *pgxpool.Pool
+	q               *db.Queries
+	hasher          auth.PasswordHasher
+	tokens          *auth.TokenManager
+	mail            mail.Sender
+	limiter         ratelimit.Limiter
+	captcha         captcha.Verifier
+	presence        presence.Store
+	log             *slog.Logger
+	dummyHash       string
+	onDeviceDeleted func(string, string)
 }
 
 // New constructs a Service with a precomputed dummy Argon2id hash for timing parity.
@@ -131,6 +139,7 @@ func New(cfg Config) (*Service, error) {
 		tokens:    cfg.Tokens,
 		mail:      cfg.Mail,
 		limiter:   cfg.Limiter,
+		captcha:   cfg.Captcha,
 		presence:  cfg.Presence,
 		log:       logger,
 		dummyHash: dummy,
@@ -138,7 +147,7 @@ func New(cfg Config) (*Service, error) {
 }
 
 // Register creates or refreshes an unverified account and sends a 6-digit verification code.
-// Already-verified accounts return nil without revealing whether the address exists.
+// Already-verified accounts return ErrEmailAlreadyRegistered.
 func (s *Service) Register(ctx context.Context, in RegisterInput) error {
 	email, err := normalizeEmail(in.Email)
 	if err != nil {
@@ -150,6 +159,16 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) error {
 	if err := s.limit(ctx, "register", in.IP.String(), registerLimit, time.Hour); err != nil {
 		return err
 	}
+	if s.captcha != nil {
+		if err := s.captcha.Consume(ctx, captcha.PurposeRegister, in.CaptchaToken); err != nil {
+			return ErrCaptchaRequired
+		}
+	}
+	// Count every registration before lookup, including verified/nonexistent
+	// addresses. Login resends share this budget across IPs and email casing.
+	if err := s.limitVerificationMail(ctx, email); err != nil {
+		return err
+	}
 	hash, err := s.hasher.Hash(in.Password)
 	if err != nil {
 		return err
@@ -158,8 +177,14 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) error {
 	user, err := s.q.GetUserByEmail(ctx, email)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
+		if err := s.checkMailCooldown(ctx, "verify-cooldown", email); err != nil {
+			return err
+		}
 		user, err = s.q.CreateUser(ctx, db.CreateUserParams{Email: email, PasswordHash: &hash, Locale: normalizeLocale(in.Locale)})
 		if isUniqueViolation(err) {
+			if existing, existingErr := s.q.GetUserByEmail(ctx, email); existingErr == nil && existing.EmailVerifiedAt.Valid {
+				return ErrEmailAlreadyRegistered
+			}
 			return nil
 		}
 		if err != nil {
@@ -170,8 +195,11 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) error {
 		return fmt.Errorf("account: loading user: %w", err)
 	case user.EmailVerifiedAt.Valid:
 		s.audit(ctx, user.ID, pgtype.UUID{}, "register_existing_account", in.IP)
-		return nil
+		return ErrEmailAlreadyRegistered
 	default:
+		if err := s.checkMailCooldown(ctx, "verify-cooldown", email); err != nil {
+			return err
+		}
 		if err := s.q.SetUserPassword(ctx, db.SetUserPasswordParams{ID: user.ID, PasswordHash: &hash}); err != nil {
 			return fmt.Errorf("account: updating password: %w", err)
 		}
@@ -185,8 +213,17 @@ func (s *Service) VerifyEmail(ctx context.Context, emailIn, code string, ip neti
 	if err != nil {
 		return Tokens{}, ErrInvalidCode
 	}
+	if err := s.limit(ctx, "verify-ip", ip.String(), verifyLimit, codeTTL); err != nil {
+		return Tokens{}, err
+	}
+	// Keep the existing address budget independent of issued tokens: resending
+	// or changing IP must never reset the six-digit guessing allowance.
 	if err := s.limit(ctx, "verify", strings.ToLower(email), verifyLimit, codeTTL); err != nil {
 		return Tokens{}, err
+	}
+	code = strings.TrimSpace(code)
+	if len(code) != 6 || strings.IndexFunc(code, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return Tokens{}, ErrInvalidCode
 	}
 	user, err := s.q.GetUserByEmail(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -205,9 +242,16 @@ func (s *Service) VerifyEmail(ctx context.Context, emailIn, code string, ip neti
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := s.q.WithTx(tx)
+	user, err = lockUser(ctx, tx, user.ID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && user.DisabledAt.Valid) {
+		return Tokens{}, ErrInvalidCode
+	}
+	if err != nil {
+		return Tokens{}, err
+	}
 
 	_, err = q.ConsumeEmailToken(ctx, db.ConsumeEmailTokenParams{
-		TokenHash: codeHash(user.ID, purposeVerifyEmail, strings.TrimSpace(code)),
+		TokenHash: codeHash(user.ID, purposeVerifyEmail, code),
 		Purpose:   purposeVerifyEmail,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -263,8 +307,17 @@ func (s *Service) Login(ctx context.Context, emailIn, password string, ip netip.
 		return Tokens{}, ErrInvalidCredentials
 	}
 	if !user.EmailVerifiedAt.Valid {
-		if sendErr := s.sendVerificationCode(ctx, user); sendErr != nil {
-			s.log.WarnContext(ctx, "failed to resend verification code on unverified login", "err", sendErr)
+		sendErr := s.checkMailCooldown(ctx, "verify-cooldown", email)
+		if sendErr == nil {
+			sendErr = s.limitVerificationMail(ctx, email)
+		}
+		if sendErr == nil {
+			sendErr = s.sendVerificationCode(ctx, user)
+		}
+		var limited *RateLimitError
+		if sendErr != nil && !errors.As(sendErr, &limited) {
+			// SMTP errors may include recipient addresses or message contents.
+			s.log.WarnContext(ctx, "failed to resend verification email")
 		}
 		return Tokens{}, ErrEmailNotVerified
 	}
@@ -272,8 +325,23 @@ func (s *Service) Login(ctx context.Context, emailIn, password string, ip netip.
 	if err != nil {
 		return Tokens{}, err
 	}
-	tokens, err := s.newSession(ctx, s.q, user, familyID, pgtype.UUID{})
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
+		return Tokens{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	user, err = lockUser(ctx, tx, user.ID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (user.DisabledAt.Valid || user.PasswordHash == nil || *user.PasswordHash != hash)) {
+		return Tokens{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return Tokens{}, err
+	}
+	tokens, err := s.newSession(ctx, s.q.WithTx(tx), user, familyID, pgtype.UUID{})
+	if err != nil {
+		return Tokens{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return Tokens{}, err
 	}
 	s.audit(ctx, user.ID, pgtype.UUID{}, "login", ip)
@@ -315,12 +383,22 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string, ip netip.Add
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := s.q.WithTx(tx)
+	user, err = lockUser(ctx, tx, current.UserID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && user.DisabledAt.Valid) {
+		return Tokens{}, ErrInvalidToken
+	}
+	if err != nil {
+		return Tokens{}, err
+	}
 
 	rotated, err := q.MarkRefreshTokenRotated(ctx, current.ID)
 	if err != nil {
 		return Tokens{}, fmt.Errorf("account: rotating refresh token: %w", err)
 	}
 	if rotated == 0 {
+		if err := tx.Rollback(ctx); err != nil {
+			return Tokens{}, err
+		}
 		return Tokens{}, s.revokeReusedFamily(ctx, current, ip)
 	}
 	tokens, err := s.newSession(ctx, q, user, current.FamilyID, current.DeviceID)
@@ -380,6 +458,16 @@ func (s *Service) Authenticate(ctx context.Context, accessToken string) (User, e
 	return toPublicUser(user), nil
 }
 
+func (s *Service) checkMailCooldown(ctx context.Context, scope, email string) error {
+	return s.limit(ctx, scope, strings.ToLower(email), 1, codeCooldown)
+}
+
+// This counter is deliberately separate from verification attempts. Neither
+// issuing a new code nor failed delivery refunds or resets either budget.
+func (s *Service) limitVerificationMail(ctx context.Context, email string) error {
+	return s.limit(ctx, "verification-mail", strings.ToLower(email), registerLimit, time.Hour)
+}
+
 func (s *Service) sendVerificationCode(ctx context.Context, user db.User) error {
 	code, err := auth.NewVerificationCode()
 	if err != nil {
@@ -401,7 +489,7 @@ func (s *Service) sendVerificationCode(ctx context.Context, user db.User) error 
 		return fmt.Errorf("account: storing code: %w", err)
 	}
 	if err := s.mail.Send(ctx, verificationMail(user.Email, user.Locale, code)); err != nil {
-		return fmt.Errorf("account: sending mail: %w", err)
+		return errors.New("account: sending verification mail failed")
 	}
 	return nil
 }
@@ -419,6 +507,15 @@ func verificationMail(to, locale, code string) mail.Message {
 		Subject: "Your AnkiDesk verification code",
 		Body:    "Your AnkiDesk verification code is " + code + ". It expires in 15 minutes. If you did not request it, ignore this mail.",
 	}
+}
+
+// lockUser serializes session issuance with account deletion. Always acquire
+// this parent lock before touching email or refresh-token rows.
+func lockUser(ctx context.Context, tx pgx.Tx, id pgtype.UUID) (db.User, error) {
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&id); err != nil {
+		return db.User{}, err
+	}
+	return db.New(tx).GetUserByID(ctx, id)
 }
 
 func (s *Service) newSession(ctx context.Context, q *db.Queries, user db.User, familyID, deviceID pgtype.UUID) (Tokens, error) {

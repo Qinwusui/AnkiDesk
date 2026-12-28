@@ -13,6 +13,9 @@
 #include "desktop.hpp"
 #include "transport.hpp"
 #include "identity.hpp"
+#ifdef _WIN32
+#include "service_windows.hpp"
+#endif
 #if defined(AD_TEST_ORIGIN) || defined(AD_SIGNED_UPGRADE)
 #include "upgrade.hpp"
 #endif
@@ -225,7 +228,7 @@ class Presence {
         if (fs::exists("stop") || Clock::now() >= cfg.end)
             return true;
 #endif
-        return requested.load(std::memory_order_relaxed) || state.quit;
+        return requested.load(std::memory_order_relaxed) || state.quit || state.logout;
     }
     // The raw request and successful token response must not survive parsing,
     // including when transport or JSON parsing raises an exception.
@@ -235,7 +238,7 @@ class Presence {
             ~Clear() { wipe(value); }
         };
         Clear body{payload.dump()};
-        for (const auto *field : {"password", "code", "refresh_token"})
+        for (const auto *field : {"password", "code", "refresh_token", "captcha_token"})
             if (payload.contains(field))
                 wipe(payload[field].get_ref<std::string &>());
         Clear result{post(cfg.endpoint, path, body.value)};
@@ -467,6 +470,18 @@ class Presence {
         while (!stopping()) {
             if (state.proxyReload.load(std::memory_order_relaxed))
                 return;
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+            if (state.serviceExportState.load() == 1) {
+                const auto handoff = fs::current_path() / L"migrate.handoff";
+                const proxy::Config px =
+                    cfg.endpoint.proxy ? cfg.endpoint.proxy->config() : proxy::Config{};
+                state.serviceExportState = exportServiceHandoff(identity, px, handoff) ? 2 : 3;
+            }
+            if (state.servicePauseSignaling.load()) {
+                std::this_thread::sleep_for(50ms);
+                continue;
+            }
+#endif
             auto now = Clock::now();
 #if defined(AD_TEST_ORIGIN) && defined(__APPLE__)
             // Advance only the schedule, never synthesize a token or alter
@@ -603,9 +618,11 @@ class Presence {
                     cfg.email = attempt->email;
                     cfg.password = attempt->secret;
                     cfg.action = attempt->kind;
+                    std::string captchaTok = std::move(attempt->captchaToken);
                     attempt.reset();
 #if defined(AD_TEST_ORIGIN) || defined(AD_SIGNED_UPGRADE)
                     if (cfg.action == SignIn::Kind::upgrade) {
+                        wipe(captchaTok);
                         if (tryUpgrade(initial))
                             break;
                         continue;
@@ -615,11 +632,15 @@ class Presence {
                         if (cfg.action == SignIn::Kind::registration) {
                             Json request{
                                 {"email", cfg.email}, {"password", cfg.password}, {"locale", "zh-CN"}};
+                            if (!captchaTok.empty())
+                                request["captcha_token"] = captchaTok;
+                            wipe(captchaTok);
                             auto result = accountRequest("/v1/auth/register", request);
                             if (!result.is_object() || result.value("status", "") != "verification_required")
                                 throw Failure("unexpected registration response");
                             ui.signInResult(SignInIssue::verification, cfg.email);
                         } else {
+                            wipe(captchaTok);
                             authorize(false);
 #ifdef __APPLE__
                             // Ensure storage before enrolling a new device.
@@ -819,7 +840,7 @@ class Presence {
             }
         }
         invalidateRefresh();
-        state.phase = Phase::stopped;
+        state.phase = state.serviceMode && !state.quit ? Phase::signIn : Phase::stopped;
     }
 };
 static int app(int argc, char **argv) {
@@ -830,8 +851,26 @@ static int app(int argc, char **argv) {
     if (argc != 3 || std::string_view(argv[1]) != "--lab-config")
         return 64;
 #elif defined(_WIN32)
-    const bool loginLaunch = argc == 2 && std::string_view(argv[1]) == "--login-item";
-    if (argc != 1 && !loginLaunch)
+    bool loginLaunch = false, serviceLaunch = false, doInstall = false, doUninstall = false, purgeData = false;
+    std::filesystem::path migratePath;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if (arg == "--login-item")
+            loginLaunch = true;
+        else if (arg == "--service")
+            serviceLaunch = true;
+        else if (arg == "--install-service")
+            doInstall = true;
+        else if (arg == "--uninstall-service")
+            doUninstall = true;
+        else if (arg == "--purge")
+            purgeData = true;
+        else if (arg == "--migrate" && i + 1 < argc)
+            migratePath = argv[++i];
+        else
+            return 64;
+    }
+    if ((loginLaunch + serviceLaunch + doInstall + doUninstall) > 1)
         return 64;
 #else
     if (argc != 1)
@@ -845,12 +884,31 @@ static int app(int argc, char **argv) {
     int status = 1;
     try {
 #if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
-        if (loginLaunch && !registeredLoginLaunch()) {
+        auto bin = executableDirectory();
+        if (doInstall) {
+            int rc = service::installService(bin, migratePath);
+            curl_global_cleanup();
+            return rc;
+        }
+        if (doUninstall) {
+            int rc = service::uninstallService(purgeData);
+            curl_global_cleanup();
+            return rc;
+        }
+        if (serviceLaunch) {
+            setServiceProfileMode(true);
+        } else if (service::isServicePipeAvailable()) {
+            fs::current_path(profileDirectory());
+            int rc = service::runServiceClient(bin, loginLaunch);
+            curl_global_cleanup();
+            return rc;
+        } else if (loginLaunch && !registeredLoginLaunch()) {
             curl_global_cleanup();
             return 64;
         }
-#endif
+#else
         auto bin = executableDirectory();
+#endif
 #ifdef AD_TEST_ORIGIN
         auto file = fs::absolute(argv[2]);
         auto cfg = readConfig(file);
@@ -881,9 +939,11 @@ static int app(int argc, char **argv) {
         state.upgradeAllowed = cfg.upgradeFixture;
 #elif defined(_WIN32)
         state.loginLaunch = loginLaunch;
+        state.serviceMode = serviceLaunch;
+        state.serviceStatus = serviceLaunch ? ServiceStatus::running : service::queryStatus(bin);
 #endif
         int outcome = 0;
-        status = tray(state, [&] {
+        auto runBody = [&] {
             try {
                 std::unique_ptr<Vault> store;
 #if defined(AD_SIGNED_UPGRADE) && !defined(AD_TEST_ORIGIN)
@@ -894,6 +954,19 @@ static int app(int argc, char **argv) {
                 if (!cfg.storage.empty())
                     store = std::make_unique<Vault>(cfg.endpoint.origin,
                                                     cfg.interactive ? interactiveScope : cfg.email, cfg.storage);
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+                if (state.serviceMode && store) {
+                    const auto handoff = fs::current_path() / L"migrate.handoff";
+                    if (fs::exists(handoff)) {
+                        Identity migrated;
+                        if (importServiceHandoff(*store, migrated, handoff, fs::current_path())) {
+                            if (cfg.endpoint.proxy)
+                                cfg.endpoint.proxy->update(proxy::loadConfig(fs::current_path()));
+                            event("service-migration-imported");
+                        }
+                    }
+                }
+#endif
 #if defined(AD_SIGNED_UPGRADE) && !defined(AD_TEST_ORIGIN)
                 state.upgradeAllowed = cfg.interactive;
 #endif
@@ -914,6 +987,13 @@ static int app(int argc, char **argv) {
                     for (;;) {
                         try {
                             Presence(state, cfg, ui, store.get()).run();
+                            if (state.serviceMode && state.logout && !state.quit) {
+                                state.logout = false;
+                                state.renewal = RenewalCommit::clean;
+                                ui.forgetAccount();
+                                event("service-signed-out");
+                                continue;
+                            }
                             break;
                         } catch (const Denied &) {
                             if (state.quit || !store || !store->signedOut())
@@ -921,7 +1001,8 @@ static int app(int argc, char **argv) {
                             state.renewal = RenewalCommit::clean;
                             ui.forgetAccount();
                             event("reauth-required");
-                            state.windowRequests.request();
+                            if (!state.serviceMode)
+                                state.windowRequests.request();
                         }
                     }
             } catch (const Denied &) {
@@ -938,8 +1019,16 @@ static int app(int argc, char **argv) {
                 event("startup-failed");
                 outcome = 6;
             }
-            state.quit = true;
-        });
+            if (!state.serviceMode)
+                state.quit = true;
+        };
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+        status = state.serviceMode ? service::runWindowsService(state, runBody) : tray(state, runBody);
+        if (state.serviceHandoffRequested)
+            service::launchInteractiveClient(bin / L"AnkiDesk.exe");
+#else
+        status = tray(state, runBody);
+#endif
         if (status == 0)
             status = outcome;
         if (status == 0) {

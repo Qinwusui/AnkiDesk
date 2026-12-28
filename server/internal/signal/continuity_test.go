@@ -3,9 +3,13 @@ package signal
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	pb "github.com/Qinwusui/AnkiDesk/server/internal/pb/ankidesk/signal/v1"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -160,5 +164,95 @@ func TestManyViewersResumeIndependently(t *testing.T) {
 	}
 	if len(h.validateClaims(ctx, next, make([]*pb.ContinuityClaim, claimLimit+1))) != 0 {
 		t.Fatal("oversize claims accepted")
+	}
+}
+
+func TestDeletionNotificationEndsCrossAccountContinuity(t *testing.T) {
+	for _, offline := range []bool{false, true} {
+		t.Run(map[bool]string{false: "online", true: "offline"}[offline], func(t *testing.T) {
+			h := NewHub(Config{})
+			a := &clientConn{userID: uuid.NewString(), deviceID: uuid.NewString(), out: make(chan []byte, 8)}
+			b := &clientConn{userID: uuid.NewString(), deviceID: uuid.NewString(), out: make(chan []byte, 8)}
+			h.byDevice[a.deviceID] = a
+			h.byUser[a.userID] = map[string]*clientConn{a.deviceID: a}
+			if !offline {
+				h.byDevice[b.deviceID] = b
+				h.byUser[b.userID] = map[string]*clientConn{b.deviceID: b}
+			}
+			sid := uuid.NewString()
+			h.liveByID[sid] = &liveSession{id: sid, userID: a.userID, controllerUserID: a.userID, hostUserID: b.userID, controller: a.deviceID, host: b.deviceID, crossAccount: true, accepted: true, lease: &continuityLease{record: leaseRecord{Expires: time.Now().Add(time.Hour)}}}
+			h.NotifyDeviceChanged(b.userID, b.deviceID)
+			if h.IsSessionActive(sid) || h.IsSessionAccepted(sid) {
+				t.Fatal("cross-account lease survived deletion")
+			}
+			if ended := readQueued(t, a).GetSessionEnded(); ended == nil || ended.Reason != pb.EndReason_END_REASON_NOT_AUTHORIZED {
+				t.Fatal("surviving peer was not stopped")
+			}
+			if h.byDevice[a.deviceID] != a || h.byDevice[b.deviceID] != nil {
+				t.Fatal("incorrect peer removed")
+			}
+			if !offline {
+				if kicked := readQueued(t, b).GetKicked(); kicked == nil {
+					t.Fatal("deleted peer was not kicked")
+				}
+			}
+		})
+	}
+}
+
+// Delete the account after Redis has accepted the lease but before the writer
+// can install it on the live session.
+type afterLeaseWriteHook struct{ after func() }
+
+func (h afterLeaseWriteHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h afterLeaseWriteHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h afterLeaseWriteHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if err == nil && cmd.Name() == "set" && strings.HasPrefix(fmt.Sprint(cmd.Args()[1]), continuityPrefix) {
+			h.after()
+		}
+		return err
+	}
+}
+func TestDeletionCleansLatePersistedContinuity(t *testing.T) {
+	url := os.Getenv("ANKIDESK_TEST_REDIS_URL")
+	if url == "" {
+		t.Skip("requires isolated Redis")
+	}
+	opts, err := redis.ParseURL(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := redis.NewClient(opts)
+	defer cache.Close()
+	h := NewHub(Config{ContinuityCache: cache})
+	a := &clientConn{deviceID: uuid.NewString(), userID: uuid.NewString(), continuity: true, out: make(chan []byte, 8)}
+	b := &clientConn{deviceID: uuid.NewString(), userID: uuid.NewString(), continuity: true, out: make(chan []byte, 8)}
+	h.byDevice[a.deviceID], h.byDevice[b.deviceID] = a, b
+	h.byUser[b.userID] = map[string]*clientConn{b.deviceID: b}
+	sid := uuid.NewString()
+	h.liveByID[sid] = &liveSession{id: sid, userID: a.userID, controllerUserID: a.userID, hostUserID: b.userID, controller: a.deviceID, host: b.deviceID, crossAccount: true, accountAuthCapable: true}
+	cache.AddHook(afterLeaseWriteHook{after: func() { h.NotifyDeviceChanged(b.userID, b.deviceID) }})
+	h.handleConnectResponse(t.Context(), b, &pb.ConnectResponse{SessionId: sid, Accepted: true, AllowAccountAuth: true})
+	if h.IsSessionActive(sid) {
+		t.Fatal("deleted session survived")
+	}
+	if n, err := cache.Exists(t.Context(), continuityPrefix+sid).Result(); err != nil || n != 0 {
+		t.Fatalf("late lease survived: %d %v", n, err)
+	}
+	// Cleanup must not remove a different lease that reused the same session ID.
+	old := leaseRecord{ID: sid, Expires: time.Now().Add(time.Hour)}
+	newer := old
+	newer.Host = uuid.NewString()
+	if !h.persistLease(t.Context(), newer) {
+		t.Fatal("could not persist newer lease")
+	}
+	defer cache.Del(context.Background(), continuityPrefix+sid)
+	h.discardLease(t.Context(), old)
+	if n, err := cache.Exists(t.Context(), continuityPrefix+sid).Result(); err != nil || n != 1 {
+		t.Fatalf("removed newer lease: %d %v", n, err)
 	}
 }

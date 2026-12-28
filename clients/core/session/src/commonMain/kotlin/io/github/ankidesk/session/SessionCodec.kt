@@ -29,6 +29,7 @@ internal fun PeerCapabilities.toProto(): HostCapabilities =
         display_width = displayWidth,
         display_height = displayHeight,
         video_codecs = videoCodecs,
+        secure_attention = secureAttention,
     )
 
 internal fun HostCapabilities.toDomain(): PeerCapabilities =
@@ -42,6 +43,7 @@ internal fun HostCapabilities.toDomain(): PeerCapabilities =
         displayWidth = display_width,
         displayHeight = display_height,
         videoCodecs = video_codecs,
+        secureAttention = secure_attention,
     )
 
 internal fun RemoteInputCommand.encodeToChannelBytes(seq: Long): Pair<String, ByteArray> =
@@ -175,6 +177,7 @@ private fun RemoteSystemAction.toProto(): SystemAction =
         RemoteSystemAction.Back -> SystemAction.SYSTEM_ACTION_BACK
         RemoteSystemAction.Home -> SystemAction.SYSTEM_ACTION_HOME
         RemoteSystemAction.Recents -> SystemAction.SYSTEM_ACTION_RECENTS
+        RemoteSystemAction.CtrlAltDel -> SystemAction.SYSTEM_ACTION_CTRL_ALT_DEL
     }
 
 private fun SystemAction.toDomain(): RemoteSystemAction? =
@@ -182,5 +185,6 @@ private fun SystemAction.toDomain(): RemoteSystemAction? =
         SystemAction.SYSTEM_ACTION_BACK -> RemoteSystemAction.Back
         SystemAction.SYSTEM_ACTION_HOME -> RemoteSystemAction.Home
         SystemAction.SYSTEM_ACTION_RECENTS -> RemoteSystemAction.Recents
+        SystemAction.SYSTEM_ACTION_CTRL_ALT_DEL -> RemoteSystemAction.CtrlAltDel
         SystemAction.SYSTEM_ACTION_UNSPECIFIED -> null
     }

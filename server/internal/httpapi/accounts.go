@@ -22,6 +22,8 @@ const maxBodyBytes = 64 << 10
 // AccountService is the subset of account.Service required by HTTP handlers.
 type AccountService interface {
 	Register(ctx context.Context, in account.RegisterInput) error
+	RequestDeletion(ctx context.Context, email, password, captchaToken string, ip netip.Addr) error
+	ConfirmDeletion(context.Context, string, string, netip.Addr) error
 	VerifyEmail(ctx context.Context, email, code string, ip netip.Addr) (account.Tokens, error)
 	Login(ctx context.Context, email, password string, ip netip.Addr) (account.Tokens, error)
 	Refresh(ctx context.Context, refreshToken string, ip netip.Addr) (account.Tokens, error)
@@ -42,12 +44,15 @@ func mountAccountRoutes(r chi.Router, svc AccountService, logger *slog.Logger) {
 	r.Post("/auth/refresh", h.refresh)
 	r.Post("/auth/logout", h.logout)
 	r.Get("/me", h.me)
+	r.Post("/account/deletion/request", h.requestDeletion)
+	r.Post("/account/deletion/confirm", h.confirmDeletion)
 }
 
 type credentialsRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Locale   string `json:"locale,omitempty"`
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	Locale       string `json:"locale,omitempty"`
+	CaptchaToken string `json:"captcha_token,omitempty"`
 }
 
 type verifyEmailRequest struct {
@@ -90,16 +95,17 @@ func (h accountRoutes) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := h.svc.Register(r.Context(), account.RegisterInput{
-		Email:    req.Email,
-		Password: req.Password,
-		Locale:   req.Locale,
-		IP:       clientIP(r),
+		Email:        req.Email,
+		Password:     req.Password,
+		Locale:       req.Locale,
+		CaptchaToken: req.CaptchaToken,
+		IP:           clientIP(r),
 	})
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "verification_required"})
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "verification_required", "cooldown_seconds": 60})
 }
 
 func (h accountRoutes) verifyEmail(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +207,10 @@ func failServiceError(w http.ResponseWriter, r *http.Request, logger *slog.Logge
 		writeError(w, http.StatusUnauthorized, errorBody{Code: "invalid_credentials", Message: "the email or password is wrong"})
 	case errors.Is(err, account.ErrEmailNotVerified):
 		writeError(w, http.StatusForbidden, errorBody{Code: "email_not_verified", Message: "the email address is not verified yet"})
+	case errors.Is(err, account.ErrEmailAlreadyRegistered):
+		writeError(w, http.StatusConflict, errorBody{Code: "email_already_registered", Message: "this email address is already registered"})
+	case errors.Is(err, account.ErrCaptchaRequired):
+		writeError(w, http.StatusBadRequest, errorBody{Code: "captcha_required", Message: "human verification is required"})
 	case errors.Is(err, account.ErrInvalidCode):
 		writeError(w, http.StatusBadRequest, errorBody{Code: "invalid_code", Message: "the code is wrong or has expired"})
 	case errors.Is(err, account.ErrInvalidToken):
@@ -240,4 +250,45 @@ func clientIP(r *http.Request) netip.Addr {
 		return netip.Addr{}
 	}
 	return addrPort.Addr().Unmap()
+}
+
+func decodeDeletion(w http.ResponseWriter, r *http.Request, body any) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	media, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	if !strings.EqualFold(strings.TrimSpace(media), "application/json") || r.URL.RawQuery != "" {
+		writeError(w, http.StatusBadRequest, errorBody{Code: "invalid_request", Message: "send a JSON body only"})
+		return false
+	}
+	return decodeJSON(w, r, body)
+}
+func (h accountRoutes) requestDeletion(w http.ResponseWriter, r *http.Request) {
+	var body credentialsRequest
+	if !decodeDeletion(w, r, &body) {
+		return
+	}
+	if err := h.svc.RequestDeletion(r.Context(), body.Email, body.Password, body.CaptchaToken, clientIP(r)); err != nil {
+		failServiceError(w, r, h.log, err)
+		return
+	}
+	w.Header().Set("X-Cooldown-Seconds", "60")
+	w.WriteHeader(http.StatusNoContent)
+}
+func (h accountRoutes) confirmDeletion(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Email   string `json:"email"`
+		Token   string `json:"token"`
+		Confirm bool   `json:"confirm"`
+	}
+	if !decodeDeletion(w, r, &body) {
+		return
+	}
+	if !body.Confirm {
+		writeError(w, http.StatusBadRequest, errorBody{Code: "confirmation_required", Message: "explicit confirmation required"})
+		return
+	}
+	if err := h.svc.ConfirmDeletion(r.Context(), body.Email, body.Token, clientIP(r)); err != nil {
+		failServiceError(w, r, h.log, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

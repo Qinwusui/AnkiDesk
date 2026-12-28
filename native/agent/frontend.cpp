@@ -1,8 +1,12 @@
 #include "frontend.hpp"
+#include "account_error.hpp"
 #include "device_pages.hpp"
 #include "login_item.hpp"
 #include "child.hpp"
 #include "session_signal.hpp"
+#ifdef _WIN32
+#include "service_windows.hpp"
+#endif
 #include <nlohmann/json.hpp>
 #include <sodium.h>
 #include <iostream>
@@ -29,8 +33,15 @@ Frontend::~Frontend() {
         worker.join();
     if (proxyWorker.joinable())
         proxyWorker.join();
+    if (captchaWorker.joinable())
+        captchaWorker.join();
+#ifdef _WIN32
+    if (serviceWorker.joinable())
+        serviceWorker.join();
+#endif
     clearCommandsLocked();
     sodium_memzero(token.data(), token.size());
+    sodium_memzero(verifiedCaptchaToken.data(), verifiedCaptchaToken.size());
 }
 bool Frontend::proxyActive() const {
     return endpoint.proxy && endpoint.proxy->resolve("https://turn.cloudflare.com:443").active();
@@ -119,6 +130,193 @@ void Frontend::runProxyTest(proxy::Config draft, bool keepSaved, std::string key
         }
         dirty = true;
     });
+}
+void Frontend::clearCaptchaLocked() {
+    captchaId.clear();
+    captchaBgPng.clear();
+    captchaPiecePng.clear();
+    captchaError.clear();
+    captchaY = 0;
+    sodium_memzero(verifiedCaptchaToken.data(), verifiedCaptchaToken.size());
+    verifiedCaptchaToken.clear();
+}
+nlohmann::json Frontend::captchaSnapshotLocked() const {
+    return {{"loading", captchaLoading},
+            {"seq", captchaSeq},
+            {"verifiedSeq", captchaVerifiedSeq},
+            {"challengeId", captchaId},
+            {"width", captchaWidth},
+            {"height", captchaHeight},
+            {"pieceSize", captchaPieceSize},
+            {"y", captchaY},
+            {"bgPng", captchaBgPng},
+            {"piecePng", captchaPiecePng},
+            {"error", captchaError}};
+}
+void Frontend::startCaptchaChallenge(std::string keepError) {
+    {
+        std::lock_guard lock(guard);
+        if (captchaLoading)
+            return;
+        if (captchaWorker.joinable())
+            captchaWorker.join();
+        captchaLoading = true;
+        captchaError = std::move(keepError);
+        captchaId.clear();
+        captchaBgPng.clear();
+        captchaPiecePng.clear();
+        dirty = true;
+    }
+    captchaWorker = std::thread([this, ep = endpoint] {
+        std::string errMsg;
+        Json data;
+        bool ok = false;
+        try {
+            auto raw = post(ep, "/v1/captcha/challenge", R"({"purpose":"register"})");
+            data = Json::parse(raw);
+            ok = data.is_object() && data.contains("challenge_id") && data.contains("bg_png") &&
+                 data.contains("piece_png");
+            if (!ok)
+                errMsg = "拼图加载失败，请重试。";
+        } catch (const SignInRejection &e) {
+            errMsg = e.issue == SignInIssue::limited ? "操作过于频繁，请稍后重试。" : "拼图加载失败，请重试。";
+        } catch (const std::exception &) {
+            errMsg = "拼图加载失败，请检查网络后重试。";
+        }
+        std::lock_guard lock(guard);
+        captchaLoading = false;
+        if (ok) {
+            captchaId = data.value("challenge_id", "");
+            captchaWidth = data.value("width", 300);
+            captchaHeight = data.value("height", 150);
+            captchaPieceSize = data.value("piece_size", 48);
+            captchaY = data.value("y", 0);
+            captchaBgPng = data.value("bg_png", "");
+            captchaPiecePng = data.value("piece_png", "");
+        } else {
+            captchaError = errMsg;
+        }
+        ++captchaSeq;
+        dirty = true;
+    });
+}
+void Frontend::startCaptchaVerify(const Json &obj) {
+    if (!obj.contains("challenge_id") || !obj.at("challenge_id").is_string() ||
+        !obj.contains("x") || !obj.at("x").is_number_integer() ||
+        !obj.contains("duration_ms") || !obj.at("duration_ms").is_number_integer() ||
+        !obj.contains("trail") || !obj.at("trail").is_array())
+        return;
+    Json payload{{"challenge_id", obj.at("challenge_id")},
+                 {"x", obj.at("x")},
+                 {"duration_ms", obj.at("duration_ms")},
+                 {"trail", obj.at("trail")}};
+    std::string body = payload.dump();
+    {
+        std::lock_guard lock(guard);
+        if (captchaLoading)
+            return;
+        if (captchaWorker.joinable())
+            captchaWorker.join();
+        captchaLoading = true;
+        captchaError.clear();
+        dirty = true;
+    }
+    captchaWorker = std::thread([this, ep = endpoint, body = std::move(body)] {
+        bool passed = false;
+        std::string passToken;
+        std::string retryErr;
+        bool rateLimited = false;
+        try {
+            auto raw = post(ep, "/v1/captcha/verify", body);
+            auto res = Json::parse(raw);
+            if (res.is_object() && res.contains("captcha_token") && res.at("captcha_token").is_string()) {
+                passToken = res.at("captcha_token").get<std::string>();
+                passed = !passToken.empty();
+            }
+            if (!passed)
+                retryErr = "拼图未对齐，请重试。";
+        } catch (const SignInRejection &e) {
+            if (e.issue == SignInIssue::limited) {
+                rateLimited = true;
+                retryErr = "验证过于频繁，请稍后重试。";
+            } else {
+                retryErr = "拼图未对齐，请重试。";
+            }
+        } catch (const std::exception &) {
+            retryErr = "拼图未对齐，请重试。";
+        }
+        if (passed) {
+            std::lock_guard lock(guard);
+            captchaLoading = false;
+            captchaId.clear();
+            captchaBgPng.clear();
+            captchaPiecePng.clear();
+            captchaError.clear();
+            sodium_memzero(verifiedCaptchaToken.data(), verifiedCaptchaToken.size());
+            verifiedCaptchaToken = std::move(passToken);
+            ++captchaVerifiedSeq;
+            dirty = true;
+            return;
+        }
+        if (rateLimited) {
+            std::lock_guard lock(guard);
+            captchaLoading = false;
+            captchaError = retryErr;
+            ++captchaSeq;
+            dirty = true;
+            return;
+        }
+        // Auto-refresh challenge on verification failure.
+        std::string nextId, nextBg, nextPiece;
+        int nextW = 300, nextH = 150, nextP = 48, nextY = 0;
+        bool refreshed = false;
+        try {
+            auto raw = post(ep, "/v1/captcha/challenge", R"({"purpose":"register"})");
+            auto data = Json::parse(raw);
+            if (data.is_object() && data.contains("challenge_id") && data.contains("bg_png") &&
+                data.contains("piece_png")) {
+                nextId = data.value("challenge_id", "");
+                nextW = data.value("width", 300);
+                nextH = data.value("height", 150);
+                nextP = data.value("piece_size", 48);
+                nextY = data.value("y", 0);
+                nextBg = data.value("bg_png", "");
+                nextPiece = data.value("piece_png", "");
+                refreshed = true;
+            }
+        } catch (const std::exception &) {
+        }
+        std::lock_guard lock(guard);
+        captchaLoading = false;
+        captchaError = retryErr;
+        if (refreshed) {
+            captchaId = std::move(nextId);
+            captchaWidth = nextW;
+            captchaHeight = nextH;
+            captchaPieceSize = nextP;
+            captchaY = nextY;
+            captchaBgPng = std::move(nextBg);
+            captchaPiecePng = std::move(nextPiece);
+        } else {
+            captchaId.clear();
+            captchaBgPng.clear();
+            captchaPiecePng.clear();
+        }
+        ++captchaSeq;
+        dirty = true;
+    });
+}
+void Frontend::handleCaptchaCommand(const Json &obj) {
+    const auto op = obj.at("op").get<std::string>();
+    if (op == "captcha-challenge") {
+        startCaptchaChallenge();
+    } else if (op == "captcha-verify") {
+        startCaptchaVerify(obj);
+    } else if (op == "captcha-dismiss") {
+        std::lock_guard lock(guard);
+        clearCaptchaLocked();
+        dirty = true;
+    }
 }
 void Frontend::handleProxyCommand(const Json &obj) {
     if (!endpoint.proxy)
@@ -237,12 +435,19 @@ void Frontend::signInResult(SignInIssue issue, std::string_view email, unsigned 
     retryAfter = retry ? Clock::now() + std::chrono::seconds(retry) : Clock::time_point{};
     if (issue == SignInIssue::verification) {
         verificationEmail = email;
+        registerCooldownUntil = Clock::now() + std::chrono::seconds(60);
         state.phase = Phase::verify;
     } else if (issue == SignInIssue::none) {
         verificationEmail.clear();
         state.phase = Phase::signIn;
-    } else
+    } else {
+        if (issue == SignInIssue::limited && retry > 0) {
+            const auto target = Clock::now() + std::chrono::seconds(retry);
+            if (target > registerCooldownUntil)
+                registerCooldownUntil = target;
+        }
         state.phase = issue == SignInIssue::unavailable ? Phase::unavailable : Phase::denied;
+    }
     invalidate();
 }
 // Bind before restoring paused jobs and grants. Waiting until the first WSS
@@ -254,8 +459,10 @@ void Frontend::bindIdentity(const std::string &id, const std::string &user, bool
     if (id.empty() || (!device.empty() && device != id))
         throw Denied("account changed");
     verificationEmail.clear();
+    clearCaptchaLocked();
     accountIssue = SignInIssue::none;
     retryAfter = {};
+    registerCooldownUntil = {};
     state.upgradeAllowed = false;
     device = id;
     // Keep local labels across sign-ins, without exposing the account or endpoint to Qt.
@@ -286,8 +493,10 @@ void Frontend::forgetAccount() {
     upgradeReview.reset();
     adopted = false;
     verificationEmail.clear();
+    clearCaptchaLocked();
     accountIssue = SignInIssue::none;
     retryAfter = {};
+    registerCooldownUntil = {};
     permissions = Json::object();
     trustNotice.clear();
     trustWithdrawals.clear();
@@ -766,6 +975,15 @@ std::string Frontend::snapshot(unsigned serial) {
     {
         std::lock_guard lock(guard);
         result["proxy"] = proxySnapshotLocked();
+        result["captcha"] = captchaSnapshotLocked();
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+        result["serviceMode"] = state.serviceMode;
+        result["serviceStatus"] =
+            state.serviceMode ? "running" : service::statusLabel(state.serviceStatus.load());
+        result["servicePending"] = servicePending;
+        if (!serviceError.empty())
+            result["serviceError"] = serviceError;
+#endif
     }
 #ifdef AD_TEST_ORIGIN
     // Only the isolated test harness needs to validate its endpoint.
@@ -797,6 +1015,9 @@ std::string Frontend::snapshot(unsigned serial) {
             auto now = Clock::now();
             if (retryAfter > now)
                 result["retrySeconds"] = std::chrono::ceil<std::chrono::seconds>(retryAfter - now).count();
+            if (registerCooldownUntil > now)
+                result["registerCooldownSeconds"] =
+                    std::chrono::ceil<std::chrono::seconds>(registerCooldownUntil - now).count();
         }
     }
     const bool isolated = snapshotPhase == Phase::retrying;
@@ -844,9 +1065,11 @@ std::string Frontend::snapshot(unsigned serial) {
         result["allowCodeConnect"] = allowCodeConnect;
 #ifndef AD_TEST_ORIGIN
         if (state.interactive && !isolated) {
-            result["loginItem"] = login::label(state.loginStatus);
-            result["loginItemPending"] = state.loginRequest != login::Request::idle;
-            result["loginItemBlocked"] = !login::available(state);
+            const auto req = state.loginRequest.load();
+            result["loginItem"] = state.serviceMode ? "on" : login::label(state.loginStatus);
+            result["loginItemPending"] =
+                !state.serviceMode && req != login::Request::idle && req != login::Request::refresh;
+            result["loginItemBlocked"] = state.serviceMode || !login::available(state);
         }
 #endif
         result["defaultDownloadDir"] = defaultDownloadDir;
@@ -1072,6 +1295,11 @@ std::string Frontend::snapshot(unsigned serial) {
 }
 void Frontend::run() {
     std::unique_ptr<Child> child;
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+    std::unique_ptr<service::ServiceUiServer> pipeServer;
+    if (state.serviceMode)
+        pipeServer = std::make_unique<service::ServiceUiServer>(state);
+#endif
     unsigned serial = 0;
     DevicePages pages;
     bool waiting = false, focus = false, loginPage = false;
@@ -1081,14 +1309,33 @@ void Frontend::run() {
     auto lastRequest = state.loginRequest.load();
     while (!done && !state.quit) {
         try {
-            bool closed = child && child->exited();
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+            if (pipeServer) {
+                pipeServer->pushStatus(state.phase.load(), state.sharing.load(), state.controlling.load());
+                if (pipeServer->takeDetachRequest()) {
+                    closeWindow();
+                    pages.reset();
+                    waiting = false;
+                    serial = 0;
+                }
+            }
+            const bool serviceActive = pipeServer != nullptr;
+#else
+            constexpr bool serviceActive = false;
+#endif
+            bool closed = !serviceActive && child && child->exited();
 #ifndef _WIN32
             // EOF stays readable even if the UI is still tearing down. Retire
             // the channel once any complete buffered replies have been read.
             closed = closed || (child && child->uiChannelClosed());
 #endif
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+            const bool uiOpen = serviceActive ? pipeServer->uiAttached() : bool(child);
+#else
+            const bool uiOpen = bool(child);
+#endif
             if (!revokeNonce.empty() &&
-                (!child || closed || state.phase != Phase::online || Clock::now() >= revokeUntil)) {
+                (!uiOpen || closed || state.phase != Phase::online || Clock::now() >= revokeUntil)) {
                 resetRevoke();
                 dirty = true;
             }
@@ -1099,7 +1346,7 @@ void Frontend::run() {
                 report("ui-closed");
             }
             auto now = Clock::now();
-            auto open = state.windowRequests.take();
+            auto open = serviceActive ? std::optional<Clock::time_point>{} : state.windowRequests.take();
 #ifdef AD_TEST_ORIGIN
             // A marker may be held open by the Windows test writer for one
             // iteration. Retry on the next tick, never tear down a healthy UI.
@@ -1118,20 +1365,38 @@ void Frontend::run() {
                 report("ui-closed");
             }
 #endif
-            if (!child && !open && (filesEnabled || state.desktop) && state.phase == Phase::online &&
+            if (!uiOpen && !open && (filesEnabled || state.desktop) && state.phase == Phase::online &&
                 listChanged && now >= refreshAt) {
                 // Keep admission current while Qt is closed. A transfer offer
                 // from a newly signed-in device should still reach the user.
                 snapshot(0);
                 refreshAt = Clock::now() + 2s;
             }
-            if (state.interactive && !child && !open && state.phase == Phase::signIn && serial > 0) {
+            if (!serviceActive && state.interactive && !child && !open && state.phase == Phase::signIn &&
+                serial > 0) {
                 state.quit = true;
                 break;
             }
-            if (open && child)
+            if (!serviceActive && open && child)
                 focus = true;
-            if (open && !child) {
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+            if (serviceActive && pipeServer->takeAttachRequest()) {
+                {
+                    std::lock_guard lock(guard);
+                    historyOpen = false;
+                    ++windowGeneration;
+                    windowLive = true;
+                }
+                resetRevoke();
+                launched = now;
+                serial = 0;
+                waiting = false;
+                dirty = true;
+                focus = false;
+                refreshAt = now;
+            }
+#endif
+            if (!serviceActive && open && !child) {
                 {
                     std::lock_guard lock(guard);
                     historyOpen = false;
@@ -1151,7 +1416,35 @@ void Frontend::run() {
                 refreshAt = now;
                 report("ui-launched " + std::to_string(child->id()));
             }
-            if (child) {
+            auto uiWritable = [&] {
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+                if (serviceActive)
+                    return pipeServer->writable();
+#endif
+                return child && child->writable();
+            };
+            auto uiSend = [&](std::string msg) {
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+                if (serviceActive) {
+                    pipeServer->send(std::move(msg));
+                    return;
+                }
+#endif
+                if (child)
+                    child->send(std::move(msg));
+            };
+            auto uiPoll = [&]() -> std::string {
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+                if (serviceActive)
+                    return pipeServer->poll();
+#endif
+                return child ? child->poll() : std::string{};
+            };
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+            if (serviceActive && !uiOpen)
+                pipeServer->poll(); // Accept connects, attach requests, stop-sharing commands.
+#endif
+            if (uiOpen) {
                 auto phase = state.phase.load();
                 if (lastLogin != state.loginStatus || lastRequest != state.loginRequest) {
                     lastLogin = state.loginStatus.load();
@@ -1166,7 +1459,7 @@ void Frontend::run() {
                     report("ui-ack-timeout");
                     throw Failure("UI timeout");
                 }
-                auto msg = child->poll();
+                auto msg = uiPoll();
                 if (!msg.empty()) {
                     if (msg.front() != '{') {
                         // Do not echo arbitrary child output (including device data).
@@ -1196,6 +1489,18 @@ void Frontend::run() {
                             handleProxyCommand(obj);
                         continue;
                     }
+                    if (op == "captcha-challenge" || op == "captcha-verify" || op == "captcha-dismiss") {
+                        if (state.interactive)
+                            handleCaptchaCommand(obj);
+                        continue;
+                    }
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+                    if (op == "service-action") {
+                        if (state.interactive)
+                            handleServiceAction(obj, pipeServer.get());
+                        continue;
+                    }
+#endif
                     if (obj.contains("accessValue") &&
                         (op != "view" && op != "request-takeover" && op != "set-access"))
                         continue;
@@ -1242,6 +1547,10 @@ void Frontend::run() {
                         auto issue = request->validate();
                         std::lock_guard lock(guard);
                         if (!pending && state.phase == phase) {
+                            if (kind == SignIn::Kind::registration && !verifiedCaptchaToken.empty()) {
+                                request->captchaToken = std::move(verifiedCaptchaToken);
+                                verifiedCaptchaToken.clear();
+                            }
                             if (kind == SignIn::Kind::verification
                                     ? verificationEmail.empty() || verificationEmail != request->email
                                     : !verificationEmail.empty()) {
@@ -1269,7 +1578,8 @@ void Frontend::run() {
                         std::lock_guard lock(guard);
                         if (op == "logout" && obj.size() == 2) {
                             state.logout = true;
-                            state.quit = true;
+                            if (!state.serviceMode)
+                                state.quit = true;
                         }
                         if ((op == "end-view" || op == "select-view") && desktopCommands.size() < 8)
                             desktopCommands.push_back(std::move(obj));
@@ -1279,7 +1589,8 @@ void Frontend::run() {
                     } else if (op == "login-item-dialog") {
 #ifndef AD_TEST_ORIGIN
                         std::lock_guard lock(guard);
-                        if (windowLive && !device.empty() && obj.size() == 4 && obj.value("owner", "") == device)
+                        if (windowLive && !device.empty() && obj.size() == 4 && obj.value("owner", "") == device &&
+                            !state.serviceMode)
                             login::request(state, obj.value("shown", ""));
                         dirty = true;
 #endif
@@ -1340,17 +1651,18 @@ void Frontend::run() {
                         }
                     } else if (op == "logout" && obj.size() == 2 && state.phase == Phase::online) {
                         state.logout = true;
-                        state.quit = true;
+                        if (!state.serviceMode)
+                            state.quit = true;
                     } else if (op == "refresh" && obj.size() == 2)
                         invalidate();
                     else if (op == "device-next" && waiting && obj.size() == 4 &&
                              obj.at("serial") == serial && obj.at("index").is_number_unsigned() &&
-                             child->writable()) {
+                             uiWritable()) {
                         auto index = obj.at("index").get<uint64_t>();
                         if (!index || index > 32805 ||
                             (state.phase != Phase::online && state.phase != Phase::retrying))
                             throw Failure("invalid page credit");
-                        child->send(pages.take(serial, unsigned(index)));
+                        uiSend(pages.take(serial, unsigned(index)));
                     } else if ((op == "frame" || (op == "applied" && serial > 1)) && waiting &&
                                obj.size() == 4 && pages.matchesReceipt(obj.at("serial"), obj.at("count"))) {
                         waiting = false;
@@ -1372,7 +1684,7 @@ void Frontend::run() {
                     const bool starting = serial == 1 && payload.at("status") == "pending";
                     payload["focus"] = focus;
                     focus = false;
-                    child->send(pages.begin(std::move(payload)));
+                    uiSend(pages.begin(std::move(payload)));
                     waiting = true;
                     deadline = Clock::now() + 40s;
                     // Do not throttle the first transition out of the startup placeholder.
@@ -1387,13 +1699,23 @@ void Frontend::run() {
             else
                 report("ui-process-error");
             closeWindow();
+#if defined(_WIN32) && !defined(AD_TEST_ORIGIN)
+            if (pipeServer)
+                pipeServer->resetUi();
+#endif
             child.reset();
             pages.reset();
+            waiting = false;
             report("ui-unavailable");
         }
 #ifndef _WIN32
         if (child && waiting) {
             child->waitForUiReply();
+            continue;
+        }
+#elif !defined(AD_TEST_ORIGIN)
+        if (pipeServer) {
+            pipeServer->wait(waiting ? 10 : 50);
             continue;
         }
 #endif
@@ -1402,4 +1724,78 @@ void Frontend::run() {
         state.windowRequests.wait(child && waiting ? 10ms : 100ms);
     }
 }
+#ifdef _WIN32
+void Frontend::handleServiceAction(const Json &obj, void *serverPtr) {
+#ifdef AD_TEST_ORIGIN
+    (void)obj;
+    (void)serverPtr;
+#else
+    const auto action = obj.value("action", "");
+    if (action == "refresh") {
+        std::lock_guard lock(guard);
+        if (!state.serviceMode)
+            state.serviceStatus = service::queryStatus(bin);
+        else
+            state.serviceStatus = ServiceStatus::running;
+        serviceError.clear();
+        dirty = true;
+        return;
+    }
+    if (action == "uninstall" || action == "update") {
+        if (state.serviceMode && serverPtr) {
+            auto *srv = static_cast<service::ServiceUiServer *>(serverPtr);
+            srv->sendElevate(action);
+        }
+        return;
+    }
+    if (action == "install" && !state.serviceMode) {
+        {
+            std::lock_guard lock(guard);
+            if (servicePending)
+                return;
+            if (serviceWorker.joinable())
+                serviceWorker.join();
+            servicePending = true;
+            serviceError.clear();
+            dirty = true;
+        }
+        serviceWorker = std::thread([this] {
+            const auto handoffPath = fs::current_path() / L"migrate.handoff";
+            bool hasHandoff = false;
+            const auto ph = state.phase.load();
+            if (ph == Phase::online || ph == Phase::retrying) {
+                state.serviceExportState = 1;
+                state.servicePauseSignaling = true;
+                for (int i = 0; i < 60 && state.serviceExportState.load() == 1 && !done && !state.quit; ++i)
+                    std::this_thread::sleep_for(50ms);
+                hasHandoff = (state.serviceExportState.load() == 2);
+            }
+            std::wstring args = L"--install-service";
+            if (hasHandoff)
+                args += L" --migrate \"" + handoffPath.wstring() + L"\"";
+            unsigned long exitCode = 1;
+            const bool ok = service::launchElevated(bin / L"AnkiDesk.exe", args, exitCode);
+            if (ok) {
+                state.serviceStatus = ServiceStatus::running;
+                state.serviceHandoffRequested = true;
+                state.quit = true;
+                std::lock_guard lock(guard);
+                servicePending = false;
+                dirty = true;
+                return;
+            }
+            std::error_code ec;
+            fs::remove(handoffPath, ec);
+            state.serviceExportState = 0;
+            state.servicePauseSignaling = false;
+            std::lock_guard lock(guard);
+            servicePending = false;
+            state.serviceStatus = service::queryStatus(bin);
+            serviceError = "未能启用系统服务，请确认已授予管理员权限后重试。";
+            dirty = true;
+        });
+    }
+#endif
+}
+#endif
 } // namespace ad

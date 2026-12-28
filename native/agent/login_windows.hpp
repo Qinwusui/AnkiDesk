@@ -172,15 +172,8 @@ inline const wchar_t *caption(Status s) {
 inline void toggle(HWND parent, State &state, Status shown) {
     if (!available(state))
         return;
-    auto answer = [&](bool enable) {
-        const auto text = enable ? L"登录 Windows 时启动 "
-                                   L"AnkiDesk？\n\n仅在当前用户的启动文件夹添加快捷方式。登录后显示托盘图标，"
-                                   L"恢复已有账号，不会授予新的远控或文件权限。系统启动设置优先。"
-                                 : L"移除 AnkiDesk 的登录启动快捷方式？当前连接不受影响。";
-        return ad::fluent::Menu::confirm(parent, text);
-    };
     auto result = change(
-        state, shown, [] { return settings().read(); }, answer,
+        state, shown, [] { return settings().read(); }, [](bool) { return true; },
         [](bool enable) { return settings().write(enable); });
     if (result != Result::changed && result != Result::cancelled && available(state))
         ad::fluent::Menu::confirm(parent, L"无法确认变更，请检查系统启动设置及快捷方式。", false);

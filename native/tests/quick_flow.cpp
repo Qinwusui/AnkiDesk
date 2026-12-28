@@ -256,8 +256,9 @@ int main(int argc, char **argv) {
     };
     // 1. Auth & Upgrade flow
     window->setProperty("snapshot", QVariantMap{{"status", "login"}, {"devices", QVariantList{}},
+                                                {"origin", "https://127.0.0.1:9443"},
                                                 {"lab", true}, {"interactive", true},
-                                                {"origin", "https://127.0.0.1:8443"}});
+                                                {"origin", "https://127.0.0.1:9443"}});
     QTest::qWait(80);
     check(window->property("contentReady").toBool() && !dashboard->property("active").toBool(),
           "login form loads without dashboard");
@@ -268,7 +269,7 @@ int main(int argc, char **argv) {
     click("submit");
     check(bridge.action == "login" && secret->property("text").toString().isEmpty(), "login submits and clears");
     QVariantMap migration{{"lab", true}, {"interactive", true}, {"canUpgrade", true}, {"status", "login"},
-                          {"origin", "https://127.0.0.1:8443"}, {"devices", QVariantList{}},
+                          {"origin", "https://127.0.0.1:9443"}, {"devices", QVariantList{}},
                           {"accountSequence", 10}};
     window->setProperty("snapshot", migration);
     QTest::qWait(70);
@@ -582,6 +583,15 @@ int main(int argc, char **argv) {
     loginState("on", false, false);
     click("loginItemToggle");
     check(bridge.action == "startup:local:on", "request disabling an enabled login item");
+    loginState("approval", false, false);
+    check(item("loginItemApproval")->isVisible(), "show approval shortcut button when approval needed");
+    click("loginItemToggle");
+    check(bridge.action == "startup:local:approval", "request approval guidance from toggle");
+    model["serviceMode"] = true;
+    loginState("on", false, true);
+    check(!startup->isEnabled() && startup->property("filled").toBool(), "service mode locks login item on");
+    model.remove("serviceMode");
+    loginState("on", false, false);
     checkPrivateUi(checkPrivateUi, window->contentItem());
     check(item("downloadDirLabel")->property("text").toString() == "/Users/test/Downloads/AnkiDesk",
           "default download dir shown");
