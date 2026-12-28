@@ -77,13 +77,25 @@ DesktopSessions::DesktopSessions(Frontend &view, SessionLink &link, Identity &id
 }
 DesktopSession::DesktopSession(Frontend &view, SessionLink &link, Identity &id, Vault *v)
     : ui(view), socket(link), identity(id), vault(v), local(id.device) {}
-void DesktopSession::clearDeferred() { deferred = nullptr; }
+void DesktopSession::clearDeferred() {
+    proxy::wipeWorkerJson(deferred);
+    deferred = nullptr;
+}
+void DesktopSession::clearOutput() {
+    for (auto &item : output)
+        proxy::wipeWorkerJson(item);
+    output.clear();
+}
 DesktopSession::~DesktopSession() {
+    if (budget.active && worker)
+        worker->cancel();
     worker.reset();
     supplied.clear();
     passwordToRemember.clear();
+    retryPassword.clear();
     accountSecret.clear();
     clearDeferred();
+    clearOutput();
     if (stage != Stage::idle)
         show("interrupted");
 }
@@ -116,6 +128,9 @@ void DesktopSession::show(const char *phase) {
                 {"autoClipboard", identity.autoClipboard},
                 {"host", host},
                 {"relay", relay},
+                {"budgetRelay", budget.active},
+                {"relayPending", preferRelay && !budget.active},
+                {"relayRetried", relayRetried},
                 {"control", canControl || (allowControl && stage == Stage::selecting)},
                 {"canRemember", false},
                 {"trusted", false},
@@ -145,15 +160,19 @@ void DesktopSession::finish(const char *phase, bool notify) {
         return;
     // Closing IPC first lets the Host release remotely-owned keys/buttons.
     // The child supervisor bounds shutdown and reaps an unresponsive child.
+    // Budget STOP/expiry is a hard media stop, not a graceful IPC drain.
+    if (budget.active && worker)
+        worker->cancel();
     worker.reset();
     proof.reset();
     supplied.clear();
     passwordToRemember.clear();
+    retryPassword.clear();
     accountSecret.clear();
     bindAccountSdp = false;
     clearDeferred();
     stage = Stage::idle;
-    output.clear();
+    clearOutput();
     clipboard = nullptr;
     holding = codecSwitching = false;
     lease.clear();
@@ -162,6 +181,7 @@ void DesktopSession::finish(const char *phase, bool notify) {
     localDescription = remoteDescription = allowControl = canControl = false;
     rememberPassword = usedSavedPassword = false;
     show(phase);
+    budget = {};
     std::string id;
     id.swap(sid);
     peer.clear();
@@ -175,12 +195,14 @@ void DesktopSession::finish(const char *phase, bool notify) {
         socket.send(wire::data(7, wire::data(1, id)));
 }
 void DesktopSession::workerFailed() {
+    if (retryRelay())
+        return;
     if ((stage != Stage::selecting && stage != Stage::viewing) || !completedProof || !socket.online()) {
         finish("failed");
         return;
     }
     worker.reset();
-    output.clear();
+    clearOutput();
     stage = Stage::closing;
     deadline = Clock::now() + 750ms;
 }
@@ -238,6 +260,7 @@ void DesktopSession::command(const Json &msg) {
                     return;
                 credential = 0;
                 supplied.set(value);
+                retryPassword.set(value);
                 password = true;
                 if (msg.value("rememberPassword", false)) {
                     passwordToRemember.set(value);
@@ -256,8 +279,8 @@ void DesktopSession::command(const Json &msg) {
 #else
         relay = false;
 #endif
-        auto target = !connectCode.empty() ? wire::data(6, connectCode) : wire::data(2, peer);
-        socket.send(wire::data(3, wire::data(1, sid) + target + wire::number(3, !password) + wire::number(4, 1)));
+        preferRelay = ui.proxyActive();
+        request();
         show("requesting");
         return;
     }
@@ -331,6 +354,49 @@ void DesktopSession::command(const Json &msg) {
         }
     }
 }
+void DesktopSession::request() {
+    auto target = !connectCode.empty() ? wire::data(6, connectCode) : wire::data(2, peer);
+    socket.send(wire::data(3, wire::data(1, sid) + target + wire::number(3, !password) +
+                              wire::number(4, 1) + wire::number(7, preferRelay)));
+}
+bool DesktopSession::retryRelay() {
+    if (host || stage != Stage::negotiating || completedProof || proof || relay || preferRelay || relayRetried ||
+        !canRequestRelay || !socket.online())
+        return false;
+    // Carry only the user's authentication choice to a NEW server lease.
+    // Account secrets, challenges and handshake transcripts belong to the old ID.
+    if (password && !retryPassword.present())
+        return false;
+    socket.send(wire::data(7, wire::data(1, sid)));
+    worker.reset();
+    proof.reset();
+    clearOutput();
+    clearDeferred();
+    accountSecret.clear();
+    lease.clear();
+    path.envelope.key.clear();
+    challenge.clear();
+    mine.clear();
+    theirs.clear();
+    bindAccountSdp = verifiedOffer = localDescription = remoteDescription = false;
+    candidates = 0;
+    if (password) {
+        auto raw = retryPassword.get();
+        supplied.set({reinterpret_cast<const char *>(raw.data()), raw.size()});
+    }
+    ui.retireDesktop(sid);
+    sid = newId();
+    relayRetried = preferRelay = true;
+    canRequestRelay = false;
+    budget = {};
+    stage = Stage::lease;
+    deadline = Clock::now() + 36s;
+    // Let the old host worker close and the incoming-invite debounce elapse.
+    relayRequestPending = true;
+    relayRequestAt = Clock::now() + 1100ms;
+    show("requesting");
+    return true;
+}
 void DesktopSession::accept() {
     if (password && identity.access.locked(Clock::now())) {
         socket.send(wire::decline(sid));
@@ -353,9 +419,37 @@ void DesktopSession::accept() {
 void DesktopSession::start(wire::View grant) {
     auth::require(stage == Stage::lease && !worker);
     wire::Reader fields(grant);
+    wire::View initialRelay;
     while (auto f = fields.next())
         if (f->tag == 4)
             auth::require(f->type == 0 && f->value == 0);
+        else if (f->tag == 13) {
+            auth::require(f->type == 2 && initialRelay.empty() && !f->bytes.empty());
+            initialRelay = f->bytes;
+        }
+    canRequestRelay = !host && flag(grant, 11);
+    if (!initialRelay.empty()) {
+        relayBudget::Update u(initialRelay);
+        // A direct controller may receive this because the target advertised
+        // relay_required. Only SessionReady can establish the initial grant.
+        auth::require(u.session == sid);
+        if (u.state != 1) {
+            finish("relay-denied");
+            return;
+        }
+        auth::require(budget.accept(u, true, !host, relayBudget::continuousMs(), relayBudget::unixMs()));
+        relay = true;
+    } else if (preferRelay || ui.proxyActive()) {
+#ifdef AD_TEST_ORIGIN
+        // The isolated TURN lab predates budget grants.
+        if (ui.lanTest()) {
+#endif
+            finish("relay-denied");
+            return;
+#ifdef AD_TEST_ORIGIN
+        }
+#endif
+    }
     auto peerDeviceId = optionalText(grant, 8, 64);
     auto peerDeviceName = optionalText(grant, 9, 256);
     auto peerPlatformStr = optionalText(grant, 10, 32);
@@ -394,6 +488,7 @@ void DesktopSession::start(wire::View grant) {
                 bindAccountSdp = false;
                 auto saved = it->second.get();
                 supplied.set({reinterpret_cast<const char *>(saved.data()), saved.size()});
+                retryPassword.set({reinterpret_cast<const char *>(saved.data()), saved.size()});
                 password = true;
                 credential = 0;
                 usedSavedPassword = true;
@@ -401,8 +496,9 @@ void DesktopSession::start(wire::View grant) {
                 sid = newId();
                 stage = Stage::lease;
                 deadline = Clock::now() + 36s;
-                auto target = !connectCode.empty() ? wire::data(6, connectCode) : wire::data(2, peer);
-                socket.send(wire::data(3, wire::data(1, sid) + target + wire::number(3, 0) + wire::number(4, 1)));
+                budget = {};
+                relay = false;
+                request();
                 show("requesting");
                 return;
             }
@@ -435,21 +531,35 @@ void DesktopSession::start(wire::View grant) {
     loopback = !ui.lanTest();
 #endif
     Json ice = Json::array();
-    auto tlsIce = servers(grant, 3, loopback);
+    proxy::WipeWorkerJson wipeIce{ice};
     const bool useProxy = ui.proxyActive();
-    if (useProxy && !tlsIce.empty()) {
-        relay = true;
-        ice.push_back(std::move(tlsIce.front()));
+    if (budget.active) {
+        // Initial relay credentials are scoped to the embedded grant. Never
+        // combine them with a previously successful direct session.
+        ice = servers(initialRelay, useProxy ? 3 : 2, false, 7);
+        if (!useProxy)
+            for (auto &entry : servers(initialRelay, 3, false, 7))
+                ice.push_back(std::move(entry));
+        auth::require(!ice.empty());
     } else {
-        if (!loopback)
-            for (auto &entry : servers(grant, 1, false))
-                ice.push_back(entry);
-        for (auto &entry : servers(grant, 2, loopback))
-            ice.push_back(entry);
-#ifndef AD_TEST_ORIGIN
-        if (!loopback)
-            for (auto &entry : tlsIce)
-                ice.push_back(entry);
+        ice = servers(grant, 1, false);
+#ifdef AD_TEST_ORIGIN
+        // Preserve explicit isolated lab routes, without broadening production.
+        if (loopback || forceTls || relay || useProxy) {
+            ice = Json::array();
+            auto tlsIce = servers(grant, 3, loopback);
+            proxy::WipeWorkerJson wipeTls{tlsIce};
+            if (useProxy && !tlsIce.empty()) {
+                relay = true;
+                ice.push_back(std::move(tlsIce.front()));
+            } else {
+                for (auto &entry : servers(grant, 2, loopback))
+                    ice.push_back(std::move(entry));
+                if (!loopback)
+                    for (auto &entry : tlsIce)
+                        ice.push_back(std::move(entry));
+            }
+        }
 #endif
     }
 #ifdef AD_TEST_ORIGIN
@@ -460,12 +570,13 @@ void DesktopSession::start(wire::View grant) {
                        std::filesystem::is_regular_file("mixed-lab-ice");
     if (mixed) {
         auto secure = servers(grant, 3, true);
+        proxy::WipeWorkerJson wipeSecure{secure};
         auth::require(ice.size() == 1 && secure.size() == 1);
-        ice.push_back(secure.front());
+        ice.push_back(std::move(secure.front()));
     }
     if (routeProbe && !tlsProbe)
         ice = servers(grant, 2, loopback);
-    if (forceTls || tlsProbe) {
+    if (!budget.active && (forceTls || tlsProbe)) {
         ice = servers(grant, 3, loopback);
         auth::require(ice.size() == 1);
     }
@@ -473,6 +584,7 @@ void DesktopSession::start(wire::View grant) {
     auth::require(!relay || !ice.empty());
     Json init{{"op", "start-view"}, {"sid", sid},     {"local", local},        {"peer", peer},
               {"host", host},       {"relay", relay}, {"ice", std::move(ice)}, {"loopback", loopback}};
+    proxy::WipeWorkerJson wipeInit{init};
 #ifdef AD_TEST_ORIGIN
     init["inputProbe"] = inputProbe;
     if (inputProbe && ui.lanTest() && (peerDesktop || peerMobile))
@@ -483,14 +595,19 @@ void DesktopSession::start(wire::View grant) {
     }
     if (mixed)
         init["mixedLabIce"] = true;
-    if (forceTls || tlsProbe || mixed || (useProxy && relay))
+    if (!budget.active && (forceTls || tlsProbe || mixed || (useProxy && relay)))
         init["labTurnCA"] = std::filesystem::absolute("ca.pem").string();
 #endif
+    init["budgetRelay"] = budget.active;
+    init["restartIce"] = relayBudget::workerRestart(budget.active, false);
+    if (budget.active)
+        init["maxTotalVideoBps"] = 5000000;
     init["mobile"] = peerMobile;
     init["peerMac"] = peerMac;
     init["autoClipboard"] = identity.autoClipboard;
     if (!host)
-        profile.restartIce = peerDesktop && lease.present() && !challenge.empty();
+        profile.restartIce = relayBudget::desktopRestart(
+            peerDesktop, peerMobile, budget.active || (lease.present() && !challenge.empty()));
 #ifdef __APPLE__
     macVideo = peerMac && (host || profile.displays == 1);
 #ifdef AD_TEST_ORIGIN
@@ -525,7 +642,9 @@ void DesktopSession::start(wire::View grant) {
     show("negotiating");
 }
 void DesktopSession::launch(Json &init) {
+    proxy::WipeWorkerJson wipeInit{init};
     auth::require(!worker && peerAllowed());
+    auth::require(!budget.expired(relayBudget::continuousMs(), relayBudget::unixMs()));
     if (init.contains("ice") && init["ice"].is_array() && !init["ice"].empty()) {
         const auto &last = init["ice"].back();
         if (last.is_object() && last.contains("url") && last["url"].is_string()) {
@@ -541,10 +660,56 @@ void DesktopSession::launch(Json &init) {
     }
     worker = std::make_unique<Child>(executableDirectory(), host ? ChildKind::host : ChildKind::viewer);
     std::string wire = init.dump();
-    worker->send(wire);
+    worker->send(std::move(wire));
     proxy::wipeString(wire);
-    proxy::wipeJsonPassword(init);
     std::cout << (host ? "host-worker " : "viewer-worker ") << worker->id() << std::endl;
+}
+void DesktopSession::relayUpdate(wire::View body) {
+    // Fresh GRANTED frames must never convert an established direct session.
+    if (!budget.active)
+        return;
+    relayBudget::Update u(body);
+    auth::require(u.session == sid);
+    if (budget.expired(relayBudget::continuousMs(), relayBudget::unixMs())) {
+        finish("relay-expired");
+        return;
+    }
+    if (budget.terminal(u)) {
+        finish(u.state == 3 ? "relay-stopped" : "relay-denied");
+        return;
+    }
+    if (!budget.accept(u, false, !host, relayBudget::continuousMs(), relayBudget::unixMs()))
+        return;
+    relayRenewPending = false;
+    auto next = servers(body, ui.proxyActive() ? 3 : 2, false, 7);
+    proxy::WipeWorkerJson wipeNext{next};
+    if (!ui.proxyActive())
+        for (auto &entry : servers(body, 3, false, 7))
+            next.push_back(std::move(entry));
+    bool hasIce = false;
+    wire::Reader fields(body);
+    while (auto f = fields.next())
+        hasIce = hasIce || f->tag == 7;
+    auth::require(!hasIce || !next.empty());
+    if (next.empty())
+        return; // Renewal without rotation keeps current credentials.
+    if (deferred.is_object()) {
+        proxy::wipeWorkerJson(deferred["ice"]);
+        deferred["ice"] = std::move(next);
+    } else {
+        auth::require(worker && output.size() < 16);
+        Json update{{"op", "relay-update"}, {"ice", std::move(next)}};
+        proxy::WipeWorkerJson wipeUpdate{update};
+        // Superseded rotations must not remain queued with live passwords.
+        for (auto it = output.begin(); it != output.end();) {
+            if (it->value("op", "") == "relay-update") {
+                proxy::wipeWorkerJson(*it);
+                it = output.erase(it);
+            } else
+                ++it;
+        }
+        output.push_front(std::move(update));
+    }
 }
 void DesktopSession::prove(const Json &msg) {
     auth::require(stage == Stage::negotiating && remoteDescription && localDescription && !completedProof &&
@@ -588,6 +753,9 @@ void DesktopSession::prove(const Json &msg) {
                 else
                     auth::require(profile.displays == 1 || peerDesktop || profile.autoDisplays);
             }
+            // Kotlin peers do not negotiate the desktop proof extension.
+            // Their budget relay restarts remain inside the media channel.
+            profile.restartIce = relayBudget::desktopRestart(peerDesktop, peerMobile, profile.restartIce);
         }
         std::string response;
         if (host) {
@@ -622,7 +790,7 @@ void DesktopSession::prove(const Json &msg) {
                     auth::require(!profile.codecs);
             }
             if (profile.restartIce) {
-                auth::require(lease.present() && verifiedOffer && peerDesktop);
+                auth::require(budget.active || (lease.present() && verifiedOffer && peerDesktop));
                 response += wire::number(8, 1);
             }
         } else {
@@ -687,10 +855,11 @@ void DesktopSession::prove(const Json &msg) {
             }
         }
         completedProof = true;
+        retryPassword.clear();
         reply["pulse"] = proof->pulseRequested();
+        reply["restartIce"] = relayBudget::workerRestart(budget.active, profile.restartIce);
         if (profile.restartIce) {
             proof->takePathKey(path.envelope.key);
-            reply["restartIce"] = true;
         }
         reply["maxHeight"] = profile.height;
         reply["maxFps"] = profile.fps;
@@ -741,6 +910,10 @@ void DesktopSession::handle(const Json &m) {
         stage = Stage::selecting;
         deadline = Clock::now() + 55s;
         relay = m.at("relay").get<bool>();
+        auth::require(!budget.active || relay);
+#ifndef AD_TEST_ORIGIN
+        auth::require(relay == budget.active);
+#endif
         show("selecting");
         std::cout << "view-verified" << std::endl;
     } else if (op == "active") {
@@ -767,8 +940,12 @@ void DesktopSession::handle(const Json &m) {
         std::cout << op << std::endl;
     } else if (op == "selected-path") {
         auth::require((stage == Stage::selecting || stage == Stage::viewing) && completedProof &&
-                      worker && path.envelope.enabled() && !holding);
+                      worker && (budget.active || path.envelope.enabled()) && !holding);
         const bool observed = m.at("relay").get<bool>();
+        auth::require(!budget.active || observed);
+#ifndef AD_TEST_ORIGIN
+        auth::require(observed == budget.active);
+#endif
         if (relay != observed) {
             relay = observed;
             if (stage == Stage::viewing)
@@ -776,7 +953,8 @@ void DesktopSession::handle(const Json &m) {
         }
     } else if (op == "ice-description") {
         auth::require(stage == Stage::viewing && completedProof && holding && !codecSwitching &&
-                      lease.present() && path.envelope.enabled() && !pausePending && !paused && !resumePending);
+                      (budget.active || lease.present()) && path.envelope.enabled() && !pausePending &&
+                      !paused && !resumePending);
         const auto &sdp = m.at("value").get_ref<const std::string &>();
         auth::require(auth::scopedFingerprint(sdp, profile.displays) == mine);
         path.publish(sid, host, sdp);
@@ -787,8 +965,9 @@ void DesktopSession::handle(const Json &m) {
         path.resetHold(Clock::now());
         std::erase_if(output, [](const Json &cmd) { return cmd.value("op", "") == "restart-ice"; });
         if (m.contains("relay")) {
-            auth::require(!holding && path.envelope.enabled());
+            auth::require(!holding && (path.envelope.enabled() || (budget.active && peerMobile)));
             relay = m.at("relay").get<bool>();
+            auth::require(!budget.active || relay);
             std::cout << "ice-path-confirmed " << (relay ? "relay" : "direct") << std::endl;
         }
         metrics = nullptr;
@@ -1034,7 +1213,7 @@ void DesktopSession::handle(const Json &m) {
         finish("permission-denied");
     } else if (op == "stopped")
         finish("ended");
-    else if (op == "failed")
+    else if (op == "failed" || op == "ice-failed")
         workerFailed();
     else
         finish("failed");
@@ -1045,7 +1224,25 @@ bool DesktopSession::tick() {
     try {
         if (stage == Stage::idle)
             return false;
+        if (budget.expired(relayBudget::continuousMs(), relayBudget::unixMs())) {
+            finish("relay-expired");
+            return false;
+        }
+        if (budget.active && !host && socket.online() && !relayRenewPending &&
+            relayBudget::continuousMs() >= budget.renewAt) {
+            auth::require(budget.requested < UINT64_MAX);
+            relayRenewPending = true;
+            socket.send(wire::data(12, wire::data(1, sid) + wire::number(2, ++budget.requested) +
+                                      wire::number(3, 2) + wire::data(4, budget.grant)));
+            budget.renewAt = relayBudget::continuousMs() + 20000;
+        }
+        if (relayRequestPending && socket.online() && Clock::now() >= relayRequestAt) {
+            relayRequestPending = false;
+            request();
+        }
         if (Clock::now() >= deadline) {
+            if (retryRelay())
+                return true;
             finish(stage == Stage::closing ? "failed" : "timeout");
             return false;
         }
@@ -1073,13 +1270,14 @@ bool DesktopSession::tick() {
             }
             if (worker->writable() && !output.empty() && remoteDescription) {
                 worker->send(output.front().dump());
+                proxy::wipeWorkerJson(output.front());
                 output.pop_front();
             }
             auto line = worker->poll();
             if (!line.empty())
                 handle(Json::parse(line));
             else if (worker->exited())
-                finish("failed");
+                workerFailed();
         }
     } catch (const Failure &) {
         throw;
@@ -1102,7 +1300,7 @@ bool DesktopSession::tick() {
 }
 bool DesktopSession::signal(const wire::Field &envelope) {
     unsigned tag = envelope.tag;
-    if (!ui.canView() || tag < 6 || tag > 10)
+    if (!ui.canView() || (tag != 16 && (tag < 6 || tag > 10)))
         return false;
     auto body = envelope.bytes;
     try {
@@ -1139,8 +1337,18 @@ bool DesktopSession::signal(const wire::Field &envelope) {
         }
         if (stage == Stage::idle || id != sid)
             return false;
+        if (tag == 16) {
+            relayUpdate(body);
+            return true;
+        }
         if (tag == 10) {
             const auto reason = optionalInteger(body, 2);
+            if (reason == 8) {
+                finish("relay-denied", false);
+                return true;
+            }
+            if ((reason == 4 || (reason == 1 && !proof)) && retryRelay())
+                return true;
             if (password && !completedProof && stage == Stage::negotiating) {
                 if (usedSavedPassword) {
                     if (vault && auth::uuid(peer)) {
@@ -1187,7 +1395,8 @@ bool DesktopSession::signal(const wire::Field &envelope) {
             if (!holding || !socket.online() || !peerAllowed() || pausePending || paused || resumePending ||
                 codecSwitching)
                 return true;
-            auth::require(completedProof && worker && lease.present() && integer(body, 2) == (host ? 2 : 1));
+            auth::require(completedProof && worker && (budget.active || lease.present()) &&
+                          integer(body, 2) == (host ? 2 : 1));
             if (auto sdp = path.receive(sid, host, text(body, 3))) {
                 auth::require(auth::scopedFingerprint(*sdp, profile.displays) == theirs);
                 output.push_front({{"op", "restart-ice"}, {"value", std::move(*sdp)}});
@@ -1447,7 +1656,12 @@ bool DesktopSessions::detach() {
             s->worker->exited()) {
             s->finish("interrupted", false);
         } else {
-            std::erase_if(s->output, [](const Json &cmd) { return cmd.value("op", "") != "restart-ice"; });
+            std::erase_if(s->output, [](Json &cmd) {
+                if (cmd.value("op", "") == "restart-ice")
+                    return false;
+                proxy::wipeWorkerJson(cmd);
+                return true;
+            });
             s->clipboardSelected = false;
             s->output.push_back({{"op", "clipboard-focus"}, {"selected", false}});
         }
@@ -1463,9 +1677,18 @@ void DesktopSessions::revalidate(const std::set<std::string> &keep) {
     for (auto &s : sessions) {
         if (!keep.contains(s->sid))
             s->finish("interrupted", false);
-        else if (s->host) {
-            s->output.push_back({{"op", "clipboard-focus"}, {"selected", true}});
-            s->clipboardSelected = true;
+        else {
+            // A renewal reply may have been lost with the old socket. Keep
+            // the sequence high-water mark and original deadline; the new
+            // connection may send a NEW renewal, never replay the lost one.
+            if (s->budget.active && !s->host) {
+                s->relayRenewPending = false;
+                s->budget.renewAt = relayBudget::continuousMs();
+            }
+            if (s->host) {
+                s->output.push_back({{"op", "clipboard-focus"}, {"selected", true}});
+                s->clipboardSelected = true;
+            }
         }
     }
     collect();
@@ -1513,7 +1736,7 @@ bool DesktopSessions::tick() {
 bool DesktopSessions::signal(const wire::Field &envelope) {
     if (envelope.tag == 14 || envelope.tag == 15)
         return true;
-    if (!ui.canView() || envelope.tag < 6 || envelope.tag > 10)
+    if (!ui.canView() || (envelope.tag != 16 && (envelope.tag < 6 || envelope.tag > 10)))
         return false;
     const auto id = text(envelope.bytes, 1);
     if (envelope.tag == 6) {

@@ -4,6 +4,8 @@
 //
 //	ankideskd [serve]   run the server (default)
 //	ankideskd migrate   apply pending database migrations and exit
+//	ankideskd relayctl   manage the local pilot allowlist
+//	ankideskd turn-usage check|once|watch|status   observe Cloudflare TURN egress
 package main
 
 import (
@@ -26,9 +28,11 @@ import (
 	"github.com/Qinwusui/AnkiDesk/server/internal/mail"
 	"github.com/Qinwusui/AnkiDesk/server/internal/presence"
 	"github.com/Qinwusui/AnkiDesk/server/internal/ratelimit"
+	"github.com/Qinwusui/AnkiDesk/server/internal/relaybudget"
 	"github.com/Qinwusui/AnkiDesk/server/internal/signal"
 	"github.com/Qinwusui/AnkiDesk/server/internal/store"
 	"github.com/Qinwusui/AnkiDesk/server/internal/turnsrv"
+	"github.com/Qinwusui/AnkiDesk/server/internal/turnusage"
 )
 
 const (
@@ -50,6 +54,14 @@ func run(args []string) error {
 	command := "serve"
 	if len(args) > 0 {
 		command = args[0]
+	}
+	if command == "turn-usage" || command == "relayctl" {
+		ctx, stop := ossignal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if command == "relayctl" {
+			return relayctl(ctx, args[1:], os.Getenv, os.Stdout)
+		}
+		return turnusage.Command(ctx, args[1:], os.Getenv, os.Stdout)
 	}
 	if command != "serve" && command != "migrate" {
 		return fmt.Errorf("unknown command %q, expected serve or migrate", command)
@@ -109,7 +121,19 @@ func serve(cfg config.Config, logger *slog.Logger) error {
 	var hub *signal.Hub
 	var turnSrv *turnsrv.Server
 	var turnIssuer signal.TURNIssuer
-	if cfg.TURNExternalAddr != "" {
+	var budget signal.RelayBudget
+	if cfg.CloudflareTURNKeyID != "" {
+		turnIssuer, err = turnsrv.NewCloudflare(cfg.CloudflareTURNKeyID, cfg.CloudflareTURNToken)
+		if err != nil {
+			return err
+		}
+		if cfg.RelayAccount != "" {
+			budget = relaybudget.New(st.DB, cfg.RelayAccount, cfg.RelayAnchor)
+			logger.Info("Cloudflare TURN budget enforced; default verified account access")
+		} else {
+			logger.Warn("Cloudflare TURN direct-only: no relay budget enabled")
+		}
+	} else if cfg.TURNExternalAddr != "" {
 		issuer, err := turnsrv.NewIssuer(cfg.TURNExternalAddr, cfg.TURNSecret)
 		if err != nil {
 			return err
@@ -141,6 +165,8 @@ func serve(cfg config.Config, logger *slog.Logger) error {
 		Accounts:        accounts,
 		Devices:         devices,
 		TURN:            turnIssuer,
+		RelayBudget:     budget,
+		DirectOnly:      cfg.CloudflareTURNKeyID != "" && budget == nil,
 		Sessions:        signal.NewPGStore(st.DB),
 		Limiter:         limiter,
 		TamperSDP:       cfg.TestTamperSDPFingerprint,
@@ -149,13 +175,19 @@ func serve(cfg config.Config, logger *slog.Logger) error {
 	if err := hub.RestoreContinuity(ctx); err != nil {
 		return fmt.Errorf("restore signaling leases: %w", err)
 	}
+	if budget != nil {
+		workerCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); hub.RunRelayBudget(workerCtx) }()
+		defer func() { cancel(); <-done }()
+	}
 	devices.SetOnChange(hub.NotifyDeviceChanged)
 	if cfg.TURNControlAddr != "" {
 		control := &http.Server{Addr: cfg.TURNControlAddr,
 			Handler:           turnsrv.SessionHandler(cfg.TURNControlToken, hub.IsSessionAccepted),
 			ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 2 * time.Second,
 			WriteTimeout: 2 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 4096}
-		listener, err := net.Listen("tcp", cfg.TURNControlAddr)
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", cfg.TURNControlAddr)
 		if err != nil {
 			return fmt.Errorf("TURN control listen: %w", err)
 		}

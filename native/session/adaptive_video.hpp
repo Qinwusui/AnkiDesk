@@ -1,5 +1,6 @@
 #pragma once
 #include "video_profile.hpp"
+#include "relay_budget.hpp"
 #include "video_metrics.hpp"
 #include <algorithm>
 #include <chrono>
@@ -26,6 +27,7 @@ class ReceiverBudget {
 
   public:
     explicit ReceiverBudget(unsigned mode) : maxKbps(mode == VideoProfile::smooth ? 7000 : 36000) {}
+  public:
     void suspend() { good = 0; }
     unsigned observe(const QualitySample &sample, bool visible) {
         if (!visible || !sample.valid())
@@ -53,6 +55,7 @@ class AdaptiveVideo {
     VideoProfile profile;
     unsigned top, current, bad = 0, good = 0, blocked = 0;
     unsigned nativeHeight;
+    unsigned maxKbps = 0;
     unsigned healthyWindow = 0;
     Time last{}, cooldown{};
     // Adjacent stages change bitrate first, then cadence, then resolution.
@@ -81,7 +84,15 @@ class AdaptiveVideo {
         return VideoProfile{target().height, 30}.fit(width, height);
     }
     bool enabled() const { return profile.mode != VideoProfile::fixed; }
+    void limitKbps(unsigned value) { maxKbps = value; }
     VideoTarget target() const {
+        auto t = uncappedTarget();
+        t.kbps = capVideoKbps(t.kbps, maxKbps);
+        return t;
+    }
+
+  private:
+    VideoTarget uncappedTarget() const {
         if (!enabled())
             return {profile.height, profile.fps, 0};
         auto t = ladder[current];
@@ -95,6 +106,7 @@ class AdaptiveVideo {
         }
         return t;
     }
+  public:
     void suspend() {
         bad = good = healthyWindow = 0;
         last = {};

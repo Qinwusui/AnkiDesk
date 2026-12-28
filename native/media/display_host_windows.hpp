@@ -8,7 +8,7 @@ void Host::displaySession(const Json &init, const ctl::Grant &proof, const std::
     require(proof.verified() && proof.pulseSupported());
     ctl::DisplaySession state(true, count);
     const auto policy = init.at("displayPolicy").get<unsigned>();
-    ctl::DisplayRates rates(policy);
+    ctl::DisplayRates rates(policy, ctl::relayVideoKbps(init.value("budgetRelay", false), count));
     DisplayStats stats;
     ctl::DisplayTracks tracks(count);
     ctl::DisplayLayout layout;

@@ -17,6 +17,38 @@ import kotlin.test.assertTrue
 
 class SessionExchangeTest {
     @Test
+    fun relayBlocksOutgoingAndIncomingPngWhileTextStillWorks() = runTest {
+        val pair = exchangePair()
+        backgroundScope.launch { serveSessionExchange(pair.wireA, pair.a, initialAutoSync = true, pngAllowed = { false }) }
+        backgroundScope.launch { serveSessionExchange(pair.wireB, pair.b, initialAutoSync = true) }
+        val relay = requireNotNull(pair.a.first { it != null })
+        val legacy = requireNotNull(pair.b.first { it != null })
+        val png = ExchangeContent(ExchangeKind.Png, byteArrayOf(1, 2, 3))
+        assertEquals(ExchangeResult.Declined, relay.send(png))
+        assertEquals(ExchangeResult.Declined, legacy.send(png))
+        assertNull(relay.received.value)
+        assertNull(legacy.received.value)
+        assertEquals(ExchangeResult.Delivered, legacy.send(ExchangeContent(ExchangeKind.Text, "text".encodeToByteArray())))
+        assertEquals(ExchangeKind.Text, relay.received.value?.offer?.kind)
+    }
+
+    @Test
+    fun pendingPngCannotBeAcceptedAfterPathBecomesRelay() = runTest {
+        val pair = exchangePair()
+        var direct = true
+        backgroundScope.launch { serveSessionExchange(pair.wireA, pair.a) }
+        backgroundScope.launch { serveSessionExchange(pair.wireB, pair.b, pngAllowed = { direct }) }
+        val sender = requireNotNull(pair.a.first { it != null })
+        val receiver = requireNotNull(pair.b.first { it != null })
+        val outgoing = async { sender.send(ExchangeContent(ExchangeKind.Png, byteArrayOf(1))) }
+        val offer = requireNotNull(receiver.pending.first { it != null })
+        direct = false
+        assertTrue(receiver.respond(offer, true))
+        assertEquals(ExchangeResult.Declined, outgoing.await())
+        assertNull(receiver.received.value)
+    }
+
+    @Test
     fun waitsForConsentAndDeliversBidirectionalMultichunkData() =
         runTest {
             val pair = exchangePair()

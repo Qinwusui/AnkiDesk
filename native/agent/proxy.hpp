@@ -86,7 +86,7 @@ struct Snapshot {
     std::string degradedReason;
 };
 
-// Parses proxy URIs ("http://user:pass@host:port", "socks5://...", "socks5h://...",
+// Parses proxy URIs ("http://user:pass@proxy.example:8080", "socks5://...", "socks5h://...",
 // or bare "[::1]:port" / "host:port"). Returns nullopt on invalid syntax or bounds.
 std::optional<Config> parseUri(std::string_view raw, Mode fallbackMode = Mode::Http);
 

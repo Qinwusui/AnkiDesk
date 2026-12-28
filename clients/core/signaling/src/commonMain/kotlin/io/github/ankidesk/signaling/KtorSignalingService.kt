@@ -27,6 +27,7 @@ import io.github.ankidesk.crypto.Ed25519KeyPair
 import io.github.ankidesk.data.AnkiDataContainer
 import io.github.ankidesk.data.classifyProxyException
 import io.github.ankidesk.domain.session.EffectiveProxy
+import io.github.ankidesk.domain.session.RelayAction
 import io.github.ankidesk.domain.session.SignalingEvent
 import io.github.ankidesk.domain.session.SignalingKickReason
 import io.github.ankidesk.domain.session.SignalingRejectReason
@@ -41,6 +42,7 @@ import io.github.ankidesk.proto.signal.v1.Hello
 import io.github.ankidesk.proto.signal.v1.HelloAck
 import io.github.ankidesk.proto.signal.v1.IceCandidate
 import io.github.ankidesk.proto.signal.v1.Ping
+import io.github.ankidesk.proto.signal.v1.RelayRequest
 import io.github.ankidesk.proto.signal.v1.ServerMessage
 import io.github.ankidesk.proto.signal.v1.SessionDescription
 import io.github.ankidesk.proto.signal.v1.SessionEnd
@@ -183,19 +185,40 @@ class KtorSignalingService(
         }
     }
 
-    override suspend fun requestConnectionWithAccountAuth(sessionId: String, targetDeviceId: String) {
+    override suspend fun requestConnectionWithAccountAuth(sessionId: String, targetDeviceId: String) =
+        requestConnectionWithAccountAuth(sessionId, targetDeviceId, preferRelay = false)
+
+    override suspend fun requestConnectionWithAccountAuth(sessionId: String, targetDeviceId: String, preferRelay: Boolean) {
         sendClientMessage { secure ->
             ClientMessage(
-                connect_request = ConnectRequest(session_id = sessionId, target_device_id = targetDeviceId, supports_account_auth = secure),
+                connect_request = ConnectRequest(session_id = sessionId, target_device_id = targetDeviceId, supports_account_auth = secure, prefer_relay = preferRelay),
             )
         }
     }
 
-    override suspend fun requestConnectionByCode(sessionId: String, connectCode: String) {
+    override suspend fun requestConnectionByCode(sessionId: String, connectCode: String) =
+        requestConnectionByCode(sessionId, connectCode, preferRelay = false)
+
+    override suspend fun requestConnectionByCode(sessionId: String, connectCode: String, preferRelay: Boolean) {
         sendClientMessage { secure ->
             ClientMessage(
-                connect_request = ConnectRequest(session_id = sessionId, target_connect_code = connectCode, supports_account_auth = secure),
+                connect_request = ConnectRequest(session_id = sessionId, target_connect_code = connectCode, supports_account_auth = secure, prefer_relay = preferRelay),
             )
+        }
+    }
+
+    override suspend fun sendRelayRequest(sessionId: String, sequence: Long, action: RelayAction, grantId: String) {
+        sendClientMessage { secure ->
+            check(secure) { "Relay authorization requires WSS" }
+            ClientMessage(relay_request = RelayRequest(
+                session_id = sessionId,
+                sequence = sequence,
+                action = when (action) {
+                    RelayAction.Renew -> io.github.ankidesk.proto.signal.v1.RelayAction.RELAY_ACTION_RENEW
+                    RelayAction.Release -> io.github.ankidesk.proto.signal.v1.RelayAction.RELAY_ACTION_RELEASE
+                },
+                grant_id = grantId,
+            ))
         }
     }
 
@@ -252,6 +275,7 @@ class KtorSignalingService(
                         ctx =
                             SignalingConnectionCtx(
                                 httpClient = httpClientProvider(),
+                                relayRequired = usedProxy.isNonDirect,
                                 accessProvider = accessProvider,
                                 onPresenceChanged = onPresenceChanged,
                                 onDeviceListRefresh = onDeviceListRefresh,
@@ -317,6 +341,7 @@ private class SignalingConnectionCtx(
     val onPresenceChanged: suspend (deviceId: String, online: Boolean) -> Unit,
     val onDeviceListRefresh: suspend () -> Unit,
     val parentScope: CoroutineScope,
+    val relayRequired: Boolean,
     val connectedState: MutableStateFlow<Boolean>,
     val eventsFlow: MutableSharedFlow<SignalingEvent>,
     val sendMutex: Mutex,
@@ -345,7 +370,7 @@ private suspend fun runSingleConnection(
         val secure = connection.call.request.url.protocol.name in setOf("https", "wss")
         ws = connection
         ctx.lifecycleMutex.withLock { if (ctx.isCurrent()) ctx.setActiveSession(connection, secure) }
-        val helloAck = performHandshake(ws, ctx.sendMutex, accessToken, deviceId, keyPair)
+        val helloAck = performHandshake(ws, ctx.sendMutex, accessToken, deviceId, keyPair, secure, ctx.relayRequired)
         if (helloAck == null) {
             nextFailedToken = accessToken
         } else if (ctx.isCurrent()) {
@@ -394,6 +419,8 @@ private suspend fun performHandshake(
     accessToken: String,
     deviceId: String,
     keyPair: Ed25519KeyPair,
+    secure: Boolean,
+    relayRequired: Boolean,
 ): HelloAck? {
     val challenge = readNextBinaryServerMessage(ws)?.challenge
     if (challenge != null) {
@@ -402,7 +429,8 @@ private suspend fun performHandshake(
             ws,
             sendMutex,
             ClientMessage(
-                hello = Hello(access_token = accessToken, device_id = deviceId, nonce_signature = sig.toByteString()),
+                hello = Hello(access_token = accessToken, device_id = deviceId, nonce_signature = sig.toByteString(),
+                    supports_relay_budget = secure, relay_required = relayRequired),
             ),
         )
     }

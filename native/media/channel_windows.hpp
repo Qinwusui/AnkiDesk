@@ -19,6 +19,7 @@
 #include "../session/pulse.hpp"
 #include "../session/display_session.hpp"
 #include "turn_tls.hpp"
+#include "relay_ice.hpp"
 #include "../agent/proxy_json.hpp"
 #include "ice_restart_dc.hpp"
 #include "../session/ice_gather.hpp"
@@ -110,11 +111,49 @@ class Channel : public t::Wire {
     std::string tlsOrigin, tlsCertificate;
     ad::proxy::WireProxy tlsProxy;
     unsigned initialBridgePort = 0;
-    bool requireRelay = false, selectedRelay = false;
+    bool requireRelay = false, selectedRelay = false, budgetRelay = false;
+    bool rotationHold = false, inBandRelay = false;
+    std::optional<std::string> rotationOffer;
+    std::vector<std::pair<std::string, std::string>> rotationCandidates;
+    std::vector<ad::media::RelayIce> pendingIce;
     Clock::time_point nextPathCheck{};
     std::unique_ptr<ad::media::DcIceRestart> restart;
     std::pair<unsigned, unsigned> renewBridge() {
         gathered = false;
+        if (!pendingIce.empty()) {
+            std::vector<std::string> urls;
+            std::unique_ptr<ad::turn::Relay> next;
+            std::string nextOrigin;
+            for (const auto &entry : pendingIce) {
+                auto url = entry.url;
+                if (url.starts_with("stun:"))
+                    continue;
+                if (url.starts_with("turns:")) {
+                    t::require(!next);
+                    nextOrigin = url;
+                    next = std::make_unique<ad::turn::Relay>(url, tlsCertificate, tlsProxy);
+                    url = next->url();
+                }
+                t::require(url.starts_with("turn:") && url.find("transport=tcp") == url.npos);
+                urls.push_back("turn:" + escape(entry.username) + ":" + escape(entry.credential) + "@" + url.substr(5));
+            }
+            // Keep the bind policy of this authenticated connection. A
+            // proxy-only worker cannot silently introduce a direct UDP path.
+            t::require(!tlsProxy.active() || (next && urls.size() == 1));
+            std::vector<const char *> servers;
+            for (const auto &url : urls)
+                servers.push_back(url.c_str());
+            t::require(rtcSetIceServers(pc, servers.data(), int(servers.size())) >= 0);
+            if (next) {
+                tlsOrigin = std::move(nextOrigin);
+                initialBridgePort = next->localPort();
+            }
+            tls = std::move(next);
+            pendingIce.clear();
+            for (auto &url : urls)
+                ad::proxy::wipeString(url);
+            return {0, 0};
+        }
         if (!tls)
             return {0, 0};
         // Each bridge accepts exactly one local ICE socket. Never rebind it
@@ -122,8 +161,10 @@ class Channel : public t::Wire {
         auto next = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate, tlsProxy);
         if (next->localPort() == initialBridgePort)
             next = std::make_unique<ad::turn::Relay>(tlsOrigin, tlsCertificate, tlsProxy);
+        const auto previousPort = initialBridgePort;
         tls = std::move(next);
-        return {initialBridgePort, tls->localPort()};
+        initialBridgePort = tls->localPort();
+        return {previousPort, initialBridgePort};
     }
     const char *labelName() const { return desktop ? "control" : "file-stream"; }
     std::atomic_int keys{-1}, pointer{-1};
@@ -262,18 +303,25 @@ class Channel : public t::Wire {
     std::optional<unsigned> displayRequest;
 #endif
     void rememberMedia(const Json &init, std::string_view local, std::string_view remote, bool remb = false) {
-        if (!init.value("restartIce", false))
+        if (!init.value("restartIce", false) && !budgetRelay)
             return;
-        t::require(desktop && !init.value("mobile", false) && !restart && alive());
+        t::require(desktop && (!init.value("mobile", false) || budgetRelay) && !restart && alive());
         restart = std::make_unique<ad::media::DcIceRestart>(pc, hosting, init.at("displays").get<unsigned>(),
                                                            remb, requireRelay, local, remote);
     }
     bool pulseTick(auto changed) {
+        if (rotationHold && restart && !restart->busy() && !pauseForHandoff) {
+            pulse.requestRestart(Clock::now());
+            rotationHold = false;
+        }
         if (!pulse.tick(Clock::now(), disconnected, [&](const auto &msg) { send(auth::view(msg)); }))
             return false;
         if (restart)
-            restart->tick(pulse, gathered, [](const std::string &sdp) {
-                emit({{"op", "ice-description"}, {"value", sdp}});
+            restart->tick(pulse, gathered, [this](const std::string &sdp) {
+                if (inBandRelay)
+                    send(auth::view(ad::control::description(hosting, sdp)));
+                else
+                    emit({{"op", "ice-description"}, {"value", sdp}});
             });
         if (holding != pulse.suspended()) {
             holding = pulse.suspended();
@@ -295,6 +343,55 @@ class Channel : public t::Wire {
                 selectedRelay = *value;
                 emit({{"op", "selected-path"}, {"relay", selectedRelay}});
             }
+        }
+        if (inBandRelay && restart && !restart->busy() && pulse.suspended() && !pendingIce.empty()) {
+            if (hosting)
+                restart->command(pulse, "", [&] { return renewBridge(); });
+            else if (rotationOffer) {
+                restart->command(pulse, *rotationOffer, [&] { return renewBridge(); });
+                rotationOffer.reset();
+                for (const auto &[candidate, mid] : rotationCandidates)
+                    t::require(rtcAddRemoteCandidate(pc, candidate.c_str(), mid.c_str()) >= 0);
+                rotationCandidates.clear();
+            }
+        }
+        return true;
+    }
+    bool relayDescription(ad::wire::View frame) {
+        if (!inBandRelay)
+            return false;
+        auto packet = ad::wire::single(frame, 2);
+        if (packet.tag == 6) {
+            auto candidate = ad::wire::single(packet.bytes, 2, 1).bytes;
+            t::require(candidate.size() < 4096);
+            std::string mid;
+            ad::wire::Reader fields(packet.bytes);
+            while (auto field = fields.next()) {
+                if (field->tag == 2)
+                    mid = field->bytes;
+                if (field->tag == 3)
+                    t::require(field->value <= 3);
+            }
+            t::require(mid.size() <= 64);
+            if (rotationOffer) {
+                t::require(rotationCandidates.size() < 128);
+                rotationCandidates.emplace_back(candidate, mid);
+            } else
+                t::require(rtcAddRemoteCandidate(pc, std::string(candidate).c_str(), mid.c_str()) >= 0);
+            return true;
+        }
+        if (packet.tag != 5)
+            return false;
+        t::require(restart != nullptr);
+        auto body = ad::control::body(frame, 5);
+        t::require(ad::wire::single(body, 0, 1).value == (hosting ? 2u : 1u));
+        std::string value(ad::wire::single(body, 2, 2).bytes);
+        if (hosting)
+            restart->command(pulse, value, [&] { return renewBridge(); });
+        else {
+            t::require(!restart->busy() && !rotationOffer);
+            rotationOffer = std::move(value);
+            pulse.requestRestart(Clock::now());
         }
         return true;
     }
@@ -350,7 +447,16 @@ class Channel : public t::Wire {
         }
         if (available()) {
             auto msg = command(Clock::now() + 1s);
+            if (msg.at("op") == "relay-update") {
+                t::require(budgetRelay && restart);
+                pendingIce = ad::media::relayIce(msg.at("ice"));
+                ad::media::wipeRelayIce(msg);
+                rotationHold = true;
+                return false;
+            }
             if (active && msg.at("op") == "restart-ice") {
+                if (inBandRelay)
+                    return false; // KMP rotates SDP on the authenticated control channel.
                 // The input and clipboard gates stay suspended until *both*
                 // the new path and the replacement picture are confirmed.
                 t::require(restart && !pauseForHandoff && (!videoUnavailable || (!hosting && holding)) && alive());
@@ -440,8 +546,11 @@ class Channel : public t::Wire {
     }
     std::chrono::seconds deadline = 12s;
     void start(Json &init) {
+        budgetRelay = desktop && init.value("budgetRelay", false);
+        t::require(!budgetRelay || init.at("relay").get<bool>());
+        inBandRelay = budgetRelay && init.value("mobile", false);
         if (desktop)
-            exchange.configure(init.value("autoClipboard", true), init.value("mobile", false));
+            exchange.configure(init.value("autoClipboard", true), init.value("mobile", false), init.at("relay").get<bool>());
         int route = desktop ? (init.at("relay").get<bool>() ? 2 : 1) : init.at("route").get<int>();
         t::require(route >= 1 && route <= 3);
         if (init.contains("proxy")) {

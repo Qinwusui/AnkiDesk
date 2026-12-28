@@ -338,7 +338,7 @@ class Presence {
         auto hello = wire::hello(token, device, proof);
         auto fields = std::string(wire::single(hello, 2).bytes);
         wipe(hello);
-        fields += wire::number(4, 1);
+        fields += wire::number(4, 1) + wire::number(8, 1) + wire::number(9, ui.proxyActive());
         if (ui.canHost())
             fields += wire::number(6, 1) + wire::number(7, 1);
         fields += claims.fields;
@@ -491,6 +491,10 @@ class Presence {
                 socket.receive(std::min(pingAt, Clock::now() + ((fileActive || viewActive) ? 15ms : 500ms)));
             if (!packet)
                 continue;
+            struct ClearPacket {
+                std::string &value;
+                ~ClearPacket() { wipe(value); }
+            } clearPacket{*packet};
             auto envelope = wire::single(*packet, 2);
             if (desktop.signal(envelope) || files.signal(envelope)) {
                 wipe(*packet);
@@ -527,6 +531,7 @@ class Presence {
             case 11:
             case 14:
             case 15:
+            case 16: // A late relay update for an already closed desktop.
                 break;
             case 12: {
                 auto why = wire::single(envelope.bytes, 0, 1).value;

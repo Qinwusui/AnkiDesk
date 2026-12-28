@@ -27,6 +27,7 @@ import io.github.ankidesk.domain.device.DevicePlatform
 import io.github.ankidesk.domain.session.ConnectionPasswordKind
 import io.github.ankidesk.domain.session.ConnectionPasswordResult
 import io.github.ankidesk.domain.session.IceServerConfig
+import io.github.ankidesk.domain.session.RelayStatus
 import io.github.ankidesk.domain.session.RemoteControlController
 import io.github.ankidesk.domain.session.RemoteInputCommand
 import io.github.ankidesk.domain.session.RemoteSessionPhase
@@ -125,12 +126,14 @@ internal class RemoteSessionController(
             return
         }
         currentRequest = request
+        request.preferRelay = request.forceRelay || proxyActive()
         state.value =
             RemoteSessionState(
                 peerDeviceId = request.deviceId.ifBlank { null },
                 peerDeviceName = request.deviceName,
                 phase = RemoteSessionPhase.Signaling,
                 forceRelay = request.forceRelay,
+                relayStatus = if (request.preferRelay) RelayStatus.Requested else RelayStatus.Direct,
                 displayCount = request.displays,
                 switchingDisplay = request.displays > 1,
                 targetConnectCode = request.connectCode,
@@ -251,10 +254,24 @@ internal class RemoteSessionController(
         return if (beginAttempt(request, attempt)) {
             try {
                 val outcome = awaitAttemptResult(request, attempt, window, owner)
+                val relayRetry = outcome.transportFailure && attempt.canRequestRelay && !attempt.usingRelay &&
+                    !request.preferRelay && !request.relayRetried && !outcome.terminal && !outcome.timedOut
                 releaseAttempt(request, attempt)
-                handleOutcome(request, outcome, owner)
+                attempt.relay?.release(signaling)
+                if (relayRetry && isCurrent(request)) {
+                    attempt.endSignaling(::endSession)
+                    request.relayRetried = true
+                    request.preferRelay = true
+                    update(request) { it.copy(phase = RemoteSessionPhase.Reconnecting, relayStatus = RelayStatus.Requested) }
+                    // Allow host-side input and ownership cleanup before the fresh accepted desktop.
+                    delay(RETRY_DELAY_MS)
+                    true
+                } else {
+                    handleOutcome(request, outcome, owner)
+                }
             } finally {
                 withContext(NonCancellable) { releaseAttempt(request, attempt) }
+                attempt.relay?.release(signaling)
                 attempt.endSignaling(::endSession)
             }
         } else {
@@ -315,9 +332,11 @@ internal class RemoteSessionController(
         try {
             runAttempt(request, attempt)
         } catch (e: TimeoutCancellationException) {
-            AttemptFailure(e.message ?: "Connection timed out")
+            AttemptFailure(e.message ?: "Connection timed out", transportFailure = attempt.transportConnecting)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: RelayStoppedException) {
+            AttemptFailure(e.message.orEmpty(), terminal = true, relayStopped = true)
         } catch (e: TerminalSessionException) {
             AttemptFailure(
                 e.message.orEmpty(),
@@ -334,12 +353,25 @@ internal class RemoteSessionController(
                 codeDisabled = e.reason == SignalingEndReason.CodeDisabled,
             )
         } catch (e: Exception) {
-            AttemptFailure(e.message ?: "Connection interrupted")
+            AttemptFailure(e.message ?: "Connection interrupted", transportFailure = e is DirectTransportException)
         }
 
     private suspend fun runAttempt(request: ControllerRequest, attempt: ControllerAttempt): Nothing =
         coroutineScope {
-            val ready = requestAndAwaitReady(request.deviceId, request.connectCode, attempt.sessionId)
+            val ready = requestAndAwaitReady(request.deviceId, request.connectCode, attempt.sessionId, request.preferRelay)
+            attempt.canRequestRelay = ready.canRequestRelay
+            val grant = ready.relayGrant
+            val servers = if (grant != null) {
+                RelayLease(attempt.sessionId, grant, attempt::close).also { attempt.relay = it }.start()
+            } else if (ready.canRequestRelay) {
+                if (request.preferRelay) throw RelayStoppedException("Relay authorization was not granted")
+                stunOnly(ready.iceServers)
+            } else {
+                ready.iceServers // Legacy/custom and lab endpoints retain their ICE contract.
+            }
+            attempt.usingRelay = grant != null || request.preferRelay || proxyActive()
+            if (attempt.usingRelay && !hasTurn(servers)) throw RelayStoppedException("Relay unavailable; proxy or relay-only connection cannot use a direct path")
+            update(request) { it.copy(usingRelay = attempt.usingRelay, relayStatus = if (attempt.usingRelay) RelayStatus.Active else RelayStatus.Direct) }
             val resolvedPeerId = ready.peerDeviceId.ifBlank { request.deviceId }
             val resolvedPeerName = ready.peerDeviceName.ifBlank { request.deviceName }
             val resolvedPlatform = DevicePlatform.fromWireName(ready.peerPlatform)
@@ -354,7 +386,9 @@ internal class RemoteSessionController(
             }
             val credential = request.pakeCredential(ready)
             phase(request, RemoteSessionPhase.Connecting)
-            val peer = preparePeer(request, attempt, ready.iceServers)
+            val peer = preparePeer(request, attempt, servers)
+            attempt.transportConnecting = true
+            attempt.relay?.let { lease -> launch(start = CoroutineStart.UNDISPATCHED) { lease.monitor(signaling, peer, controller = true) } }
             val channelsOpened = CompletableDeferred<Unit>()
             launch(start = CoroutineStart.UNDISPATCHED) { collectSignaling(attempt) }
             launch(start = CoroutineStart.UNDISPATCHED) { collectPeer(request, attempt, channelsOpened) }
@@ -374,7 +408,8 @@ internal class RemoteSessionController(
                     channelsOpened.await()
                     true
                 } ?: false
-            check(channelsReady) { "Remote input channels did not open" }
+            if (!channelsReady) throw DirectTransportException("Remote input channels did not open")
+            attempt.transportConnecting = false
             phase(request, RemoteSessionPhase.Authenticating)
             val useAutoDisplays = request.autoDisplays && request.displays == 1 && resolvedPlatform != DevicePlatform.Android
             val clientOptions =
@@ -438,7 +473,8 @@ internal class RemoteSessionController(
             if (clipboardEnabled) {
                 launch {
                     val extra = runCatching { peer.createDataChannel(SESSION_EXCHANGE_CHANNEL, ordered = true) }.getOrNull()
-                    if (extra != null) serveSessionExchange(extra, exchange, waitOpen = true, initialAutoSync = clipboardAutoSync())
+                    if (extra != null) serveSessionExchange(extra, exchange, waitOpen = true, initialAutoSync = clipboardAutoSync(),
+                        pngAllowed = { attempt.directConfirmed && !attempt.usingRelay && !proxyActive() })
                 }
             }
             sampleConnectionLatency(request, attempt, peer)
@@ -469,15 +505,15 @@ internal class RemoteSessionController(
             null
         }
 
-    private suspend fun requestAndAwaitReady(deviceId: String, connectCode: String, sessionId: String): SignalingEvent.SessionReady =
+    private suspend fun requestAndAwaitReady(deviceId: String, connectCode: String, sessionId: String, preferRelay: Boolean): SignalingEvent.SessionReady =
         withTimeout(ATTEMPT_TIMEOUT_MS) {
             signaling.connected.first { it }
             // Subscribe before the request so a fast reply doesn't depend on the replay buffer.
             val pending = async(start = CoroutineStart.UNDISPATCHED) { awaitSessionReady(signaling, sessionId) }
             if (connectCode.isNotBlank()) {
-                signaling.requestConnectionByCode(sessionId, connectCode)
+                signaling.requestConnectionByCode(sessionId, connectCode, preferRelay)
             } else {
-                signaling.requestConnectionWithAccountAuth(sessionId, deviceId)
+                signaling.requestConnectionWithAccountAuth(sessionId, deviceId, preferRelay)
             }
             pending.await()
         }
@@ -489,7 +525,7 @@ internal class RemoteSessionController(
     ): AnkiPeerConnection =
         lifecycle.withLock {
             if (currentRequest !== request || request.attempt !== attempt) throw CancellationException("Superseded session")
-            webrtc.createPeerConnection(iceServers, request.forceRelay || proxyActive()).also { peer ->
+            webrtc.createPeerConnection(iceServers, attempt.usingRelay).also { peer ->
                 attempt.peer = peer
                 attempt.control = peer.createDataChannel("control", ordered = true)
                 attempt.input = peer.createDataChannel("input", ordered = true)
@@ -551,10 +587,17 @@ internal class RemoteSessionController(
                 }
 
                 is PeerEvent.ConnectionStatus -> {
-                    if (event.status in LOST_PEER_STATES) error("Remote connection interrupted")
+                    attempt.relay?.noteConnection(event.status, event.usingRelay)
+                    if (event.status in LOST_PEER_STATES) throw DirectTransportException("Remote connection interrupted")
+                    if (event.status == PeerConnectionStatus.Connected) {
+                        if (attempt.usingRelay && !event.usingRelay) throw RelayStoppedException("Relay-only session selected a direct path")
+                        attempt.directConfirmed = !event.usingRelay
+                    }
+                    if (event.usingRelay) attempt.usingRelay = true
                     update(request) {
                         it.copy(
-                            usingRelay = event.usingRelay || it.usingRelay,
+                            usingRelay = attempt.usingRelay,
+                            relayStatus = if (attempt.usingRelay) RelayStatus.Active else it.relayStatus,
                             negotiatedCodec = event.negotiatedCodec.ifBlank { it.negotiatedCodec },
                         )
                     }
@@ -621,6 +664,7 @@ internal class RemoteSessionController(
                     phase = if (request.recovery == null) RemoteSessionPhase.Signaling else RemoteSessionPhase.Reconnecting,
                     reconnectAttempt = if (request.recovery == null) 0 else state.value.reconnectAttempt + 1,
                     usingRelay = false,
+                    relayStatus = if (request.preferRelay) RelayStatus.Requested else RelayStatus.Direct,
                     negotiatedCodec = "",
                     roundTripTimeMillis = null,
                     pointerInputBlocked = false,
@@ -666,6 +710,11 @@ internal class RemoteSessionController(
                     savedPasswordCleared = cleared,
                     hostBusy = outcome.hostBusy,
                     codeDisabled = outcome.codeDisabled,
+                    relayStatus = when {
+                        outcome.relayStopped -> RelayStatus.Stopped
+                        outcome.message == endReasonMessage(SignalingEndReason.RelayDenied) -> RelayStatus.Denied
+                        else -> state.value.relayStatus
+                    },
                     reconnectSecondsRemaining = 0,
                 )
         }
@@ -692,6 +741,8 @@ private const val LATENCY_SAMPLE_INTERVAL_MS = 2_000L
 private const val LATENCY_SAMPLE_TIMEOUT_MS = 1_500L
 
 private val LOST_PEER_STATES = setOf(PeerConnectionStatus.Disconnected, PeerConnectionStatus.Failed, PeerConnectionStatus.Closed)
+
+private class DirectTransportException(message: String) : Exception(message)
 
 internal class SessionEndedException(val reason: SignalingEndReason) : Exception(endReasonMessage(reason))
 
@@ -765,6 +816,8 @@ internal data class AttemptFailure(
     val passwordRequired: Boolean = false,
     val hostBusy: Boolean = false,
     val codeDisabled: Boolean = false,
+    val transportFailure: Boolean = false,
+    val relayStopped: Boolean = false,
 )
 
 private fun SignalingEndReason.isTransient(): Boolean = this == SignalingEndReason.TargetOffline || this == SignalingEndReason.Timeout

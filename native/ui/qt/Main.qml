@@ -122,7 +122,7 @@ Window {
         return snapshot.devices.filter(d => (!onlineOnly || d.online) && (!term ||
             (d.name + " " + (remarks[d.id] || "") + " " + d.platform + " " + (d.id || "") + " " + deviceSuffix(d)).toLowerCase().includes(term)))
     }
-    readonly property bool desktopError: ["busy", "code-disabled", "not-found", "offline", "permission-denied", "declined", "locked", "access-failed", "timeout"].includes(desktop.phase)
+    readonly property bool desktopError: ["relay-denied", "relay-expired", "relay-stopped", "busy", "code-disabled", "not-found", "offline", "permission-denied", "declined", "locked", "access-failed", "timeout"].includes(desktop.phase)
     readonly property var clip: desktop.clipboard || ({})
     readonly property bool sessionClipAuto: clip.autoSync !== undefined ? !!clip.autoSync : (desktop.autoClipboard !== undefined ? !!desktop.autoClipboard : true)
 
@@ -212,6 +212,9 @@ Window {
         if (desktop.holding) return "连接波动 · 正在恢复"
         if (desktop.codecSwitching) return "正在切换视频格式"
         const labels = {
+            "relay-denied": "中继授权被拒绝，请尝试直连",
+            "relay-expired": "中继授权已过期，连接已停止",
+            "relay-stopped": "中继授权已撤销，连接已停止",
             requesting: "正在发起连接…",
             negotiating: "正在建立安全通道…",
             selecting: desktop.host ? "正在启动屏幕共享…" : "等待对方画面…",
@@ -232,7 +235,11 @@ Window {
             interrupted: "连接已中断",
             timeout: "连接超时"
         }
-        return labels[desktop.phase] || ""
+        const text = labels[desktop.phase] || ""
+        return desktop.budgetRelay && ["negotiating", "selecting", "active"].includes(desktop.phase)
+            ? text + " · 预算中继"
+            : desktop.relayPending && desktop.phase === "requesting"
+                ? (desktop.relayRetried ? "直连未成功 · 正在申请中继…" : text + " · 申请中继") : text
     }
     function describeScreen(slot) {
         const m = desktop.metrics
@@ -302,6 +309,7 @@ Window {
         if (task.phase === "failed" && !task.sender && task.failureReason === "insufficient-space")
             return "接收目录空间不足"
         if (task.phase === "busy") return "对方传输槽位忙"
+        if (task.phase === "direct-only") return "文件仅支持直连，代理下不可用"
         if (task.phase === "code-disabled") return "对方已关闭连接码接入"
         const labels = {
             connecting: "正在连接…", retry: "切换线路中…", authenticating: "验证对端…",

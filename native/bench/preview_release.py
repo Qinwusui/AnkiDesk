@@ -1,7 +1,7 @@
 """Build inputs for the native preview, never read from the user's installation."""
-VERSION = '0.2.14'
-BUILD = '15'
-PREDECESSOR = '0.2.13'
+VERSION = '0.2.15'
+BUILD = '16'
+PREDECESSOR = '0.2.14'
 # This is the first community build. Fail closed on replacement of any older installation.
 # Set these to verified community package digests before the next offline upgrade.
 MAC_BASE = '0' * 64

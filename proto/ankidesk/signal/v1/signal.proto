@@ -22,6 +22,7 @@ message ClientMessage {
     // Sent only by a locally approved Host after it has closed all Viewers.
     DesktopRelease desktop_release = 10;
     TakeoverDecision takeover_decision = 11;
+    RelayRequest relay_request = 12;
   }
 }
 
@@ -43,6 +44,7 @@ message ServerMessage {
     TransferInvite transfer_invite = 13;
     DesktopReleased desktop_released = 14;
     TakeoverPrompt takeover_prompt = 15;
+    RelayUpdate relay_update = 16;
   }
 }
 
@@ -63,6 +65,10 @@ message Hello {
   // Host can authenticate on a data-only channel before releasing its Viewers.
   bool supports_role_switch = 6;
   bool supports_takeover = 7;
+  // Both peers must support the deadline, STOP, and path restrictions.
+  bool supports_relay_budget = 8;
+  // Proxy endpoints must never open unproxied ICE paths.
+  bool relay_required = 9;
 }
 
 // The device's random in-memory proof belongs only to its side of an accepted
@@ -125,6 +131,8 @@ message ConnectRequest {
   // A separate action, never implied by a normal connect.
   bool request_takeover = 5;
   string target_connect_code = 6;
+  // Retry after direct ICE failure, with a fresh session and normal host consent.
+  bool prefer_relay = 7;
 }
 
 // Delivered to the host when a controller asks to connect.
@@ -182,6 +190,10 @@ message SessionReady {
   string peer_device_id = 8;
   string peer_device_name = 9;
   string peer_platform = 10;
+  // Does not grant a relay: try direct first. Only the controller may apply.
+  bool can_request_relay = 11;
+  // Initial budget for a relay-only attempt. ice_servers also carries these endpoints.
+  RelayUpdate relay_grant = 13;
 }
 
 message DesktopRelease {
@@ -238,6 +250,7 @@ enum EndReason {
   END_REASON_NOT_AUTHORIZED = 5;
   END_REASON_HOST_BUSY = 6;
   END_REASON_CODE_DISABLED = 7;
+  END_REASON_RELAY_DENIED = 8;
 }
 
 // The host reports wrong device password attempts so the server can audit them.
@@ -287,4 +300,41 @@ message TakeoverDecision {
   string request_id = 2;
   string decision_id = 3;
   bool relinquish = 4;
+}
+
+// Sequence numbers increase within a controller connection and session.
+// Only release is allowed from either side. Grant IDs are opaque, not credentials.
+message RelayRequest {
+  string session_id = 1;
+  uint64 sequence = 2;
+  RelayAction action = 3;
+  string grant_id = 4;
+}
+
+enum RelayAction {
+  RELAY_ACTION_UNSPECIFIED = 0;
+  RELAY_ACTION_ACQUIRE = 1;
+  RELAY_ACTION_RENEW = 2;
+  RELAY_ACTION_RELEASE = 3;
+}
+
+// A grant is valid only for this accepted desktop, never for file transfer.
+// Stop using TURN at the earliest of the absolute deadline, local deadline
+// or STOP. An empty ICE list on renewal keeps the previous credentials.
+message RelayUpdate {
+  string session_id = 1;
+  uint64 sequence = 2;
+  string grant_id = 3;
+  RelayState state = 4;
+  int64 expires_unix_ms = 5;
+  uint32 valid_for_ms = 6;
+  repeated IceServer ice_servers = 7;
+  uint32 max_total_video_bps = 8;
+}
+
+enum RelayState {
+  RELAY_STATE_UNSPECIFIED = 0;
+  RELAY_STATE_GRANTED = 1;
+  RELAY_STATE_DENIED = 2;
+  RELAY_STATE_STOP = 3;
 }

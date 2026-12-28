@@ -62,7 +62,7 @@ class Exchange {
         }
     } rx, tx;
     uint32_t next = 0, highest = 0;
-    bool started = false, peer = false, closed = false;
+    bool started = false, peer = false, closed = false, images = true;
     std::string result;
     std::function<bool(View)> write;
     std::function<bool(const Content &)> publish;
@@ -79,6 +79,23 @@ class Exchange {
     }
 
   public:
+    // Set before starting a relayed worker; also revoke an in-flight image
+    // if a future caller tightens the policy on an existing channel.
+    void allowImages(bool value) {
+        images = value;
+        if (!images) {
+            if (tx.id && tx.value.kind == 1) {
+                auto id = tx.id;
+                tx.clear();
+                packet(header(abort, id));
+            }
+            if (rx.id && rx.value.kind == 1) {
+                auto id = rx.id;
+                rx.clear();
+                packet(header(decline, id));
+            }
+        }
+    }
     Exchange() = default;
     Exchange(const Exchange &) = delete;
     ~Exchange() { close(); }
@@ -103,6 +120,10 @@ class Exchange {
     }
     void offerContent(Content content, Clock::time_point now) {
         require(peer && !closed && !tx.id && next < INT32_MAX);
+        if (!images && content.kind == 1) {
+            result = "relay-blocked";
+            return;
+        }
         validate(content);
         tx.id = ++next;
         tx.size = uint32_t(content.bytes.size());
@@ -189,6 +210,11 @@ class Exchange {
                 return;
             }
             highest = id;
+            if (!images && kind == 1) {
+                packet(header(decline, id));
+                result = "relay-blocked";
+                return;
+            }
             rx.id = id;
             rx.size = size;
             rx.value.kind = kind;

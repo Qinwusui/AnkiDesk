@@ -57,6 +57,7 @@ class MacCodecRecovery {
                }];
         require(wait([&] { return *stage != 0 || !agentAlive(); }) && *stage == 1 && open(ep, pc) &&
                 pc.transceivers.count == 1);
+        capRelayVideo(pc, ep->budgetRelay);
         if (ep->restart)
             ep->restart->negotiatedRemote(message.sdp);
     }

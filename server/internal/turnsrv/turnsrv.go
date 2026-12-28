@@ -245,3 +245,12 @@ func (s *Server) credentialFor(username string) string {
 	mac.Write([]byte(username))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
+
+// Issue adapts the local, session-guarded issuer to the signaling interface.
+func (s *Server) Issue(_ context.Context, sessionID string, ttl time.Duration, directOnly bool) (*signalv1.IceServer, error) {
+	ice := s.IssueCredentials(sessionID, ttl)
+	if directOnly {
+		return &signalv1.IceServer{Urls: ice.Urls[:1]}, nil
+	}
+	return ice, nil
+}

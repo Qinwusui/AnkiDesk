@@ -500,6 +500,7 @@ internal fun endReasonMessage(reason: SignalingEndReason): String =
         SignalingEndReason.Timeout -> "Connection timed out"
         SignalingEndReason.NotAuthorized -> "Session not authorized"
         SignalingEndReason.HostBusy -> "Host is busy in another session"
+        SignalingEndReason.RelayDenied -> "Relay access denied by server policy or budget"
         SignalingEndReason.CodeDisabled -> "Connect code access is disabled on the host"
         SignalingEndReason.PeerClosed -> "Remote peer disconnected"
         SignalingEndReason.Unspecified -> "Session ended"

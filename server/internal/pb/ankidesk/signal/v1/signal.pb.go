@@ -137,6 +137,7 @@ const (
 	EndReason_END_REASON_NOT_AUTHORIZED EndReason = 5
 	EndReason_END_REASON_HOST_BUSY      EndReason = 6
 	EndReason_END_REASON_CODE_DISABLED  EndReason = 7
+	EndReason_END_REASON_RELAY_DENIED   EndReason = 8
 )
 
 // Enum value maps for EndReason.
@@ -150,6 +151,7 @@ var (
 		5: "END_REASON_NOT_AUTHORIZED",
 		6: "END_REASON_HOST_BUSY",
 		7: "END_REASON_CODE_DISABLED",
+		8: "END_REASON_RELAY_DENIED",
 	}
 	EndReason_value = map[string]int32{
 		"END_REASON_UNSPECIFIED":    0,
@@ -160,6 +162,7 @@ var (
 		"END_REASON_NOT_AUTHORIZED": 5,
 		"END_REASON_HOST_BUSY":      6,
 		"END_REASON_CODE_DISABLED":  7,
+		"END_REASON_RELAY_DENIED":   8,
 	}
 )
 
@@ -298,6 +301,110 @@ func (KickReason) EnumDescriptor() ([]byte, []int) {
 	return file_ankidesk_signal_v1_signal_proto_rawDescGZIP(), []int{4}
 }
 
+type RelayAction int32
+
+const (
+	RelayAction_RELAY_ACTION_UNSPECIFIED RelayAction = 0
+	RelayAction_RELAY_ACTION_ACQUIRE     RelayAction = 1
+	RelayAction_RELAY_ACTION_RENEW       RelayAction = 2
+	RelayAction_RELAY_ACTION_RELEASE     RelayAction = 3
+)
+
+// Enum value maps for RelayAction.
+var (
+	RelayAction_name = map[int32]string{
+		0: "RELAY_ACTION_UNSPECIFIED",
+		1: "RELAY_ACTION_ACQUIRE",
+		2: "RELAY_ACTION_RENEW",
+		3: "RELAY_ACTION_RELEASE",
+	}
+	RelayAction_value = map[string]int32{
+		"RELAY_ACTION_UNSPECIFIED": 0,
+		"RELAY_ACTION_ACQUIRE":     1,
+		"RELAY_ACTION_RENEW":       2,
+		"RELAY_ACTION_RELEASE":     3,
+	}
+)
+
+func (x RelayAction) Enum() *RelayAction {
+	p := new(RelayAction)
+	*p = x
+	return p
+}
+
+func (x RelayAction) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RelayAction) Descriptor() protoreflect.EnumDescriptor {
+	return file_ankidesk_signal_v1_signal_proto_enumTypes[5].Descriptor()
+}
+
+func (RelayAction) Type() protoreflect.EnumType {
+	return &file_ankidesk_signal_v1_signal_proto_enumTypes[5]
+}
+
+func (x RelayAction) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RelayAction.Descriptor instead.
+func (RelayAction) EnumDescriptor() ([]byte, []int) {
+	return file_ankidesk_signal_v1_signal_proto_rawDescGZIP(), []int{5}
+}
+
+type RelayState int32
+
+const (
+	RelayState_RELAY_STATE_UNSPECIFIED RelayState = 0
+	RelayState_RELAY_STATE_GRANTED     RelayState = 1
+	RelayState_RELAY_STATE_DENIED      RelayState = 2
+	RelayState_RELAY_STATE_STOP        RelayState = 3
+)
+
+// Enum value maps for RelayState.
+var (
+	RelayState_name = map[int32]string{
+		0: "RELAY_STATE_UNSPECIFIED",
+		1: "RELAY_STATE_GRANTED",
+		2: "RELAY_STATE_DENIED",
+		3: "RELAY_STATE_STOP",
+	}
+	RelayState_value = map[string]int32{
+		"RELAY_STATE_UNSPECIFIED": 0,
+		"RELAY_STATE_GRANTED":     1,
+		"RELAY_STATE_DENIED":      2,
+		"RELAY_STATE_STOP":        3,
+	}
+)
+
+func (x RelayState) Enum() *RelayState {
+	p := new(RelayState)
+	*p = x
+	return p
+}
+
+func (x RelayState) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RelayState) Descriptor() protoreflect.EnumDescriptor {
+	return file_ankidesk_signal_v1_signal_proto_enumTypes[6].Descriptor()
+}
+
+func (RelayState) Type() protoreflect.EnumType {
+	return &file_ankidesk_signal_v1_signal_proto_enumTypes[6]
+}
+
+func (x RelayState) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RelayState.Descriptor instead.
+func (RelayState) EnumDescriptor() ([]byte, []int) {
+	return file_ankidesk_signal_v1_signal_proto_rawDescGZIP(), []int{6}
+}
+
 // Envelope for every message a device sends to the server.
 type ClientMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -314,6 +421,7 @@ type ClientMessage struct {
 	//	*ClientMessage_TransferRequest
 	//	*ClientMessage_DesktopRelease
 	//	*ClientMessage_TakeoverDecision
+	//	*ClientMessage_RelayRequest
 	Payload       isClientMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -455,6 +563,15 @@ func (x *ClientMessage) GetTakeoverDecision() *TakeoverDecision {
 	return nil
 }
 
+func (x *ClientMessage) GetRelayRequest() *RelayRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*ClientMessage_RelayRequest); ok {
+			return x.RelayRequest
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Payload interface {
 	isClientMessage_Payload()
 }
@@ -505,6 +622,10 @@ type ClientMessage_TakeoverDecision struct {
 	TakeoverDecision *TakeoverDecision `protobuf:"bytes,11,opt,name=takeover_decision,json=takeoverDecision,proto3,oneof"`
 }
 
+type ClientMessage_RelayRequest struct {
+	RelayRequest *RelayRequest `protobuf:"bytes,12,opt,name=relay_request,json=relayRequest,proto3,oneof"`
+}
+
 func (*ClientMessage_Hello) isClientMessage_Payload() {}
 
 func (*ClientMessage_Ping) isClientMessage_Payload() {}
@@ -527,6 +648,8 @@ func (*ClientMessage_DesktopRelease) isClientMessage_Payload() {}
 
 func (*ClientMessage_TakeoverDecision) isClientMessage_Payload() {}
 
+func (*ClientMessage_RelayRequest) isClientMessage_Payload() {}
+
 // Envelope for every message the server sends to a device.
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -547,6 +670,7 @@ type ServerMessage struct {
 	//	*ServerMessage_TransferInvite
 	//	*ServerMessage_DesktopReleased
 	//	*ServerMessage_TakeoverPrompt
+	//	*ServerMessage_RelayUpdate
 	Payload       isServerMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -724,6 +848,15 @@ func (x *ServerMessage) GetTakeoverPrompt() *TakeoverPrompt {
 	return nil
 }
 
+func (x *ServerMessage) GetRelayUpdate() *RelayUpdate {
+	if x != nil {
+		if x, ok := x.Payload.(*ServerMessage_RelayUpdate); ok {
+			return x.RelayUpdate
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Payload interface {
 	isServerMessage_Payload()
 }
@@ -788,6 +921,10 @@ type ServerMessage_TakeoverPrompt struct {
 	TakeoverPrompt *TakeoverPrompt `protobuf:"bytes,15,opt,name=takeover_prompt,json=takeoverPrompt,proto3,oneof"`
 }
 
+type ServerMessage_RelayUpdate struct {
+	RelayUpdate *RelayUpdate `protobuf:"bytes,16,opt,name=relay_update,json=relayUpdate,proto3,oneof"`
+}
+
 func (*ServerMessage_Challenge) isServerMessage_Payload() {}
 
 func (*ServerMessage_HelloAck) isServerMessage_Payload() {}
@@ -817,6 +954,8 @@ func (*ServerMessage_TransferInvite) isServerMessage_Payload() {}
 func (*ServerMessage_DesktopReleased) isServerMessage_Payload() {}
 
 func (*ServerMessage_TakeoverPrompt) isServerMessage_Payload() {}
+
+func (*ServerMessage_RelayUpdate) isServerMessage_Payload() {}
 
 // First message on a new connection. The device must sign the nonce with its device key.
 type Challenge struct {
@@ -876,8 +1015,12 @@ type Hello struct {
 	// Host can authenticate on a data-only channel before releasing its Viewers.
 	SupportsRoleSwitch bool `protobuf:"varint,6,opt,name=supports_role_switch,json=supportsRoleSwitch,proto3" json:"supports_role_switch,omitempty"`
 	SupportsTakeover   bool `protobuf:"varint,7,opt,name=supports_takeover,json=supportsTakeover,proto3" json:"supports_takeover,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Both peers must support the deadline, STOP, and path restrictions.
+	SupportsRelayBudget bool `protobuf:"varint,8,opt,name=supports_relay_budget,json=supportsRelayBudget,proto3" json:"supports_relay_budget,omitempty"`
+	// Proxy endpoints must never open unproxied ICE paths.
+	RelayRequired bool `protobuf:"varint,9,opt,name=relay_required,json=relayRequired,proto3" json:"relay_required,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
@@ -955,6 +1098,20 @@ func (x *Hello) GetSupportsRoleSwitch() bool {
 func (x *Hello) GetSupportsTakeover() bool {
 	if x != nil {
 		return x.SupportsTakeover
+	}
+	return false
+}
+
+func (x *Hello) GetSupportsRelayBudget() bool {
+	if x != nil {
+		return x.SupportsRelayBudget
+	}
+	return false
+}
+
+func (x *Hello) GetRelayRequired() bool {
+	if x != nil {
+		return x.RelayRequired
 	}
 	return false
 }
@@ -1404,8 +1561,10 @@ type ConnectRequest struct {
 	// A separate action, never implied by a normal connect.
 	RequestTakeover   bool   `protobuf:"varint,5,opt,name=request_takeover,json=requestTakeover,proto3" json:"request_takeover,omitempty"`
 	TargetConnectCode string `protobuf:"bytes,6,opt,name=target_connect_code,json=targetConnectCode,proto3" json:"target_connect_code,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Retry after direct ICE failure, with a fresh session and normal host consent.
+	PreferRelay   bool `protobuf:"varint,7,opt,name=prefer_relay,json=preferRelay,proto3" json:"prefer_relay,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ConnectRequest) Reset() {
@@ -1478,6 +1637,13 @@ func (x *ConnectRequest) GetTargetConnectCode() string {
 		return x.TargetConnectCode
 	}
 	return ""
+}
+
+func (x *ConnectRequest) GetPreferRelay() bool {
+	if x != nil {
+		return x.PreferRelay
+	}
+	return false
 }
 
 // Delivered to the host when a controller asks to connect.
@@ -1753,8 +1919,12 @@ type SessionReady struct {
 	PeerDeviceId     string `protobuf:"bytes,8,opt,name=peer_device_id,json=peerDeviceId,proto3" json:"peer_device_id,omitempty"`
 	PeerDeviceName   string `protobuf:"bytes,9,opt,name=peer_device_name,json=peerDeviceName,proto3" json:"peer_device_name,omitempty"`
 	PeerPlatform     string `protobuf:"bytes,10,opt,name=peer_platform,json=peerPlatform,proto3" json:"peer_platform,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Does not grant a relay: try direct first. Only the controller may apply.
+	CanRequestRelay bool `protobuf:"varint,11,opt,name=can_request_relay,json=canRequestRelay,proto3" json:"can_request_relay,omitempty"`
+	// Initial budget for a relay-only attempt. ice_servers also carries these endpoints.
+	RelayGrant    *RelayUpdate `protobuf:"bytes,13,opt,name=relay_grant,json=relayGrant,proto3" json:"relay_grant,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SessionReady) Reset() {
@@ -1855,6 +2025,20 @@ func (x *SessionReady) GetPeerPlatform() string {
 		return x.PeerPlatform
 	}
 	return ""
+}
+
+func (x *SessionReady) GetCanRequestRelay() bool {
+	if x != nil {
+		return x.CanRequestRelay
+	}
+	return false
+}
+
+func (x *SessionReady) GetRelayGrant() *RelayUpdate {
+	if x != nil {
+		return x.RelayGrant
+	}
+	return nil
 }
 
 type DesktopRelease struct {
@@ -2495,11 +2679,184 @@ func (x *TakeoverDecision) GetRelinquish() bool {
 	return false
 }
 
+// Sequence numbers increase within a controller connection and session.
+// Only release is allowed from either side. Grant IDs are opaque, not credentials.
+type RelayRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Sequence      uint64                 `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	Action        RelayAction            `protobuf:"varint,3,opt,name=action,proto3,enum=ankidesk.signal.v1.RelayAction" json:"action,omitempty"`
+	GrantId       string                 `protobuf:"bytes,4,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RelayRequest) Reset() {
+	*x = RelayRequest{}
+	mi := &file_ankidesk_signal_v1_signal_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelayRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelayRequest) ProtoMessage() {}
+
+func (x *RelayRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ankidesk_signal_v1_signal_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelayRequest.ProtoReflect.Descriptor instead.
+func (*RelayRequest) Descriptor() ([]byte, []int) {
+	return file_ankidesk_signal_v1_signal_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *RelayRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RelayRequest) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *RelayRequest) GetAction() RelayAction {
+	if x != nil {
+		return x.Action
+	}
+	return RelayAction_RELAY_ACTION_UNSPECIFIED
+}
+
+func (x *RelayRequest) GetGrantId() string {
+	if x != nil {
+		return x.GrantId
+	}
+	return ""
+}
+
+// A grant is valid only for this accepted desktop, never for file transfer.
+// Stop using TURN at the earliest of the absolute deadline, local deadline
+// or STOP. An empty ICE list on renewal keeps the previous credentials.
+type RelayUpdate struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SessionId        string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Sequence         uint64                 `protobuf:"varint,2,opt,name=sequence,proto3" json:"sequence,omitempty"`
+	GrantId          string                 `protobuf:"bytes,3,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
+	State            RelayState             `protobuf:"varint,4,opt,name=state,proto3,enum=ankidesk.signal.v1.RelayState" json:"state,omitempty"`
+	ExpiresUnixMs    int64                  `protobuf:"varint,5,opt,name=expires_unix_ms,json=expiresUnixMs,proto3" json:"expires_unix_ms,omitempty"`
+	ValidForMs       uint32                 `protobuf:"varint,6,opt,name=valid_for_ms,json=validForMs,proto3" json:"valid_for_ms,omitempty"`
+	IceServers       []*IceServer           `protobuf:"bytes,7,rep,name=ice_servers,json=iceServers,proto3" json:"ice_servers,omitempty"`
+	MaxTotalVideoBps uint32                 `protobuf:"varint,8,opt,name=max_total_video_bps,json=maxTotalVideoBps,proto3" json:"max_total_video_bps,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RelayUpdate) Reset() {
+	*x = RelayUpdate{}
+	mi := &file_ankidesk_signal_v1_signal_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelayUpdate) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelayUpdate) ProtoMessage() {}
+
+func (x *RelayUpdate) ProtoReflect() protoreflect.Message {
+	mi := &file_ankidesk_signal_v1_signal_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelayUpdate.ProtoReflect.Descriptor instead.
+func (*RelayUpdate) Descriptor() ([]byte, []int) {
+	return file_ankidesk_signal_v1_signal_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *RelayUpdate) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RelayUpdate) GetSequence() uint64 {
+	if x != nil {
+		return x.Sequence
+	}
+	return 0
+}
+
+func (x *RelayUpdate) GetGrantId() string {
+	if x != nil {
+		return x.GrantId
+	}
+	return ""
+}
+
+func (x *RelayUpdate) GetState() RelayState {
+	if x != nil {
+		return x.State
+	}
+	return RelayState_RELAY_STATE_UNSPECIFIED
+}
+
+func (x *RelayUpdate) GetExpiresUnixMs() int64 {
+	if x != nil {
+		return x.ExpiresUnixMs
+	}
+	return 0
+}
+
+func (x *RelayUpdate) GetValidForMs() uint32 {
+	if x != nil {
+		return x.ValidForMs
+	}
+	return 0
+}
+
+func (x *RelayUpdate) GetIceServers() []*IceServer {
+	if x != nil {
+		return x.IceServers
+	}
+	return nil
+}
+
+func (x *RelayUpdate) GetMaxTotalVideoBps() uint32 {
+	if x != nil {
+		return x.MaxTotalVideoBps
+	}
+	return 0
+}
+
 var File_ankidesk_signal_v1_signal_proto protoreflect.FileDescriptor
 
 const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\n" +
-	"\x1fankidesk/signal/v1/signal.proto\x12\x12ankidesk.signal.v1\"\xa2\x06\n" +
+	"\x1fankidesk/signal/v1/signal.proto\x12\x12ankidesk.signal.v1\"\xeb\x06\n" +
 	"\rClientMessage\x121\n" +
 	"\x05hello\x18\x01 \x01(\v2\x19.ankidesk.signal.v1.HelloH\x00R\x05hello\x12.\n" +
 	"\x04ping\x18\x02 \x01(\v2\x18.ankidesk.signal.v1.PingH\x00R\x04ping\x12M\n" +
@@ -2513,8 +2870,9 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x10transfer_request\x18\t \x01(\v2#.ankidesk.signal.v1.TransferRequestH\x00R\x0ftransferRequest\x12M\n" +
 	"\x0fdesktop_release\x18\n" +
 	" \x01(\v2\".ankidesk.signal.v1.DesktopReleaseH\x00R\x0edesktopRelease\x12S\n" +
-	"\x11takeover_decision\x18\v \x01(\v2$.ankidesk.signal.v1.TakeoverDecisionH\x00R\x10takeoverDecisionB\t\n" +
-	"\apayload\"\xa3\b\n" +
+	"\x11takeover_decision\x18\v \x01(\v2$.ankidesk.signal.v1.TakeoverDecisionH\x00R\x10takeoverDecision\x12G\n" +
+	"\rrelay_request\x18\f \x01(\v2 .ankidesk.signal.v1.RelayRequestH\x00R\frelayRequestB\t\n" +
+	"\apayload\"\xe9\b\n" +
 	"\rServerMessage\x12=\n" +
 	"\tchallenge\x18\x01 \x01(\v2\x1d.ankidesk.signal.v1.ChallengeH\x00R\tchallenge\x12;\n" +
 	"\thello_ack\x18\x02 \x01(\v2\x1c.ankidesk.signal.v1.HelloAckH\x00R\bhelloAck\x12.\n" +
@@ -2531,10 +2889,11 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x06kicked\x18\f \x01(\v2\x1a.ankidesk.signal.v1.KickedH\x00R\x06kicked\x12M\n" +
 	"\x0ftransfer_invite\x18\r \x01(\v2\".ankidesk.signal.v1.TransferInviteH\x00R\x0etransferInvite\x12P\n" +
 	"\x10desktop_released\x18\x0e \x01(\v2#.ankidesk.signal.v1.DesktopReleasedH\x00R\x0fdesktopReleased\x12M\n" +
-	"\x0ftakeover_prompt\x18\x0f \x01(\v2\".ankidesk.signal.v1.TakeoverPromptH\x00R\x0etakeoverPromptB\t\n" +
+	"\x0ftakeover_prompt\x18\x0f \x01(\v2\".ankidesk.signal.v1.TakeoverPromptH\x00R\x0etakeoverPrompt\x12D\n" +
+	"\frelay_update\x18\x10 \x01(\v2\x1f.ankidesk.signal.v1.RelayUpdateH\x00R\vrelayUpdateB\t\n" +
 	"\apayload\"!\n" +
 	"\tChallenge\x12\x14\n" +
-	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\xbd\x02\n" +
+	"\x05nonce\x18\x01 \x01(\fR\x05nonce\"\x98\x03\n" +
 	"\x05Hello\x12!\n" +
 	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\x12\x1b\n" +
 	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12'\n" +
@@ -2542,7 +2901,9 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x13supports_continuity\x18\x04 \x01(\bR\x12supportsContinuity\x12;\n" +
 	"\x06claims\x18\x05 \x03(\v2#.ankidesk.signal.v1.ContinuityClaimR\x06claims\x120\n" +
 	"\x14supports_role_switch\x18\x06 \x01(\bR\x12supportsRoleSwitch\x12+\n" +
-	"\x11supports_takeover\x18\a \x01(\bR\x10supportsTakeover\"F\n" +
+	"\x11supports_takeover\x18\a \x01(\bR\x10supportsTakeover\x122\n" +
+	"\x15supports_relay_budget\x18\b \x01(\bR\x13supportsRelayBudget\x12%\n" +
+	"\x0erelay_required\x18\t \x01(\bR\rrelayRequired\"F\n" +
 	"\x0fContinuityClaim\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
@@ -2570,7 +2931,7 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x10sender_device_id\x18\x02 \x01(\tR\x0esenderDeviceId\x12\x14\n" +
 	"\x05route\x18\x03 \x01(\rR\x05route\x12#\n" +
 	"\rcross_account\x18\x04 \x01(\bR\fcrossAccount\x12,\n" +
-	"\x12sender_device_name\x18\x05 \x01(\tR\x10senderDeviceName\"\x9a\x02\n" +
+	"\x12sender_device_name\x18\x05 \x01(\tR\x10senderDeviceName\"\xbd\x02\n" +
 	"\x0eConnectRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12(\n" +
@@ -2578,7 +2939,8 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x15supports_account_auth\x18\x03 \x01(\bR\x13supportsAccountAuth\x120\n" +
 	"\x14signed_desktop_offer\x18\x04 \x01(\bR\x12signedDesktopOffer\x12)\n" +
 	"\x10request_takeover\x18\x05 \x01(\bR\x0frequestTakeover\x12.\n" +
-	"\x13target_connect_code\x18\x06 \x01(\tR\x11targetConnectCode\"\xca\x03\n" +
+	"\x13target_connect_code\x18\x06 \x01(\tR\x11targetConnectCode\x12!\n" +
+	"\fprefer_relay\x18\a \x01(\bR\vpreferRelay\"\xca\x03\n" +
 	"\x0fIncomingConnect\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x120\n" +
@@ -2604,7 +2966,7 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1e\n" +
 	"\n" +
 	"credential\x18\x03 \x01(\tR\n" +
-	"credential\"\xc2\x03\n" +
+	"credential\"\xb0\x04\n" +
 	"\fSessionReady\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12>\n" +
@@ -2618,7 +2980,10 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x0epeer_device_id\x18\b \x01(\tR\fpeerDeviceId\x12(\n" +
 	"\x10peer_device_name\x18\t \x01(\tR\x0epeerDeviceName\x12#\n" +
 	"\rpeer_platform\x18\n" +
-	" \x01(\tR\fpeerPlatform\"_\n" +
+	" \x01(\tR\fpeerPlatform\x12*\n" +
+	"\x11can_request_relay\x18\v \x01(\bR\x0fcanRequestRelay\x12@\n" +
+	"\vrelay_grant\x18\r \x01(\v2\x1f.ankidesk.signal.v1.RelayUpdateR\n" +
+	"relayGrant\"_\n" +
 	"\x0eDesktopRelease\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12.\n" +
@@ -2674,7 +3039,25 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"decisionId\x12\x1e\n" +
 	"\n" +
 	"relinquish\x18\x04 \x01(\bR\n" +
-	"relinquish*\x7f\n" +
+	"relinquish\"\x9d\x01\n" +
+	"\fRelayRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1a\n" +
+	"\bsequence\x18\x02 \x01(\x04R\bsequence\x127\n" +
+	"\x06action\x18\x03 \x01(\x0e2\x1f.ankidesk.signal.v1.RelayActionR\x06action\x12\x19\n" +
+	"\bgrant_id\x18\x04 \x01(\tR\agrantId\"\xd2\x02\n" +
+	"\vRelayUpdate\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1a\n" +
+	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12\x19\n" +
+	"\bgrant_id\x18\x03 \x01(\tR\agrantId\x124\n" +
+	"\x05state\x18\x04 \x01(\x0e2\x1e.ankidesk.signal.v1.RelayStateR\x05state\x12&\n" +
+	"\x0fexpires_unix_ms\x18\x05 \x01(\x03R\rexpiresUnixMs\x12 \n" +
+	"\fvalid_for_ms\x18\x06 \x01(\rR\n" +
+	"validForMs\x12>\n" +
+	"\vice_servers\x18\a \x03(\v2\x1d.ankidesk.signal.v1.IceServerR\n" +
+	"iceServers\x12-\n" +
+	"\x13max_total_video_bps\x18\b \x01(\rR\x10maxTotalVideoBps*\x7f\n" +
 	"\fRejectReason\x12\x1d\n" +
 	"\x19REJECT_REASON_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12REJECT_REASON_BUSY\x10\x01\x12\x1c\n" +
@@ -2683,7 +3066,7 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\aSdpType\x12\x18\n" +
 	"\x14SDP_TYPE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eSDP_TYPE_OFFER\x10\x01\x12\x13\n" +
-	"\x0fSDP_TYPE_ANSWER\x10\x02*\xea\x01\n" +
+	"\x0fSDP_TYPE_ANSWER\x10\x02*\x87\x02\n" +
 	"\tEndReason\x12\x1a\n" +
 	"\x16END_REASON_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16END_REASON_PEER_CLOSED\x10\x01\x12\x17\n" +
@@ -2692,7 +3075,8 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x12END_REASON_TIMEOUT\x10\x04\x12\x1d\n" +
 	"\x19END_REASON_NOT_AUTHORIZED\x10\x05\x12\x18\n" +
 	"\x14END_REASON_HOST_BUSY\x10\x06\x12\x1c\n" +
-	"\x18END_REASON_CODE_DISABLED\x10\a*\x9d\x01\n" +
+	"\x18END_REASON_CODE_DISABLED\x10\a\x12\x1b\n" +
+	"\x17END_REASON_RELAY_DENIED\x10\b*\x9d\x01\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aERROR_CODE_UNAUTHENTICATED\x10\x01\x12\x1e\n" +
@@ -2704,7 +3088,18 @@ const file_ankidesk_signal_v1_signal_proto_rawDesc = "" +
 	"\x17KICK_REASON_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aKICK_REASON_DEVICE_REVOKED\x10\x01\x12\x18\n" +
 	"\x14KICK_REASON_REPLACED\x10\x02\x12\x1d\n" +
-	"\x19KICK_REASON_TOKEN_EXPIRED\x10\x03B\xe8\x01\n" +
+	"\x19KICK_REASON_TOKEN_EXPIRED\x10\x03*w\n" +
+	"\vRelayAction\x12\x1c\n" +
+	"\x18RELAY_ACTION_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14RELAY_ACTION_ACQUIRE\x10\x01\x12\x16\n" +
+	"\x12RELAY_ACTION_RENEW\x10\x02\x12\x18\n" +
+	"\x14RELAY_ACTION_RELEASE\x10\x03*p\n" +
+	"\n" +
+	"RelayState\x12\x1b\n" +
+	"\x17RELAY_STATE_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13RELAY_STATE_GRANTED\x10\x01\x12\x16\n" +
+	"\x12RELAY_STATE_DENIED\x10\x02\x12\x14\n" +
+	"\x10RELAY_STATE_STOP\x10\x03B\xe8\x01\n" +
 	"\"io.github.ankidesk.proto.signal.v1B\vSignalProtoP\x01ZKgithub.com/Qinwusui/AnkiDesk/server/internal/pb/ankidesk/signal/v1;signalv1\xa2\x02\x03ASX\xaa\x02\x12Ankidesk.Signal.V1\xca\x02\x12Ankidesk\\Signal\\V1\xe2\x02\x1eAnkidesk\\Signal\\V1\\GPBMetadata\xea\x02\x14Ankidesk::Signal::V1b\x06proto3"
 
 var (
@@ -2719,82 +3114,92 @@ func file_ankidesk_signal_v1_signal_proto_rawDescGZIP() []byte {
 	return file_ankidesk_signal_v1_signal_proto_rawDescData
 }
 
-var file_ankidesk_signal_v1_signal_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_ankidesk_signal_v1_signal_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
+var file_ankidesk_signal_v1_signal_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
+var file_ankidesk_signal_v1_signal_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_ankidesk_signal_v1_signal_proto_goTypes = []any{
 	(RejectReason)(0),          // 0: ankidesk.signal.v1.RejectReason
 	(SdpType)(0),               // 1: ankidesk.signal.v1.SdpType
 	(EndReason)(0),             // 2: ankidesk.signal.v1.EndReason
 	(ErrorCode)(0),             // 3: ankidesk.signal.v1.ErrorCode
 	(KickReason)(0),            // 4: ankidesk.signal.v1.KickReason
-	(*ClientMessage)(nil),      // 5: ankidesk.signal.v1.ClientMessage
-	(*ServerMessage)(nil),      // 6: ankidesk.signal.v1.ServerMessage
-	(*Challenge)(nil),          // 7: ankidesk.signal.v1.Challenge
-	(*Hello)(nil),              // 8: ankidesk.signal.v1.Hello
-	(*ContinuityClaim)(nil),    // 9: ankidesk.signal.v1.ContinuityClaim
-	(*HelloAck)(nil),           // 10: ankidesk.signal.v1.HelloAck
-	(*Ping)(nil),               // 11: ankidesk.signal.v1.Ping
-	(*Pong)(nil),               // 12: ankidesk.signal.v1.Pong
-	(*PresenceUpdate)(nil),     // 13: ankidesk.signal.v1.PresenceUpdate
-	(*DeviceListChanged)(nil),  // 14: ankidesk.signal.v1.DeviceListChanged
-	(*TransferRequest)(nil),    // 15: ankidesk.signal.v1.TransferRequest
-	(*TransferInvite)(nil),     // 16: ankidesk.signal.v1.TransferInvite
-	(*ConnectRequest)(nil),     // 17: ankidesk.signal.v1.ConnectRequest
-	(*IncomingConnect)(nil),    // 18: ankidesk.signal.v1.IncomingConnect
-	(*ConnectResponse)(nil),    // 19: ankidesk.signal.v1.ConnectResponse
-	(*IceServer)(nil),          // 20: ankidesk.signal.v1.IceServer
-	(*SessionReady)(nil),       // 21: ankidesk.signal.v1.SessionReady
-	(*DesktopRelease)(nil),     // 22: ankidesk.signal.v1.DesktopRelease
-	(*DesktopReleased)(nil),    // 23: ankidesk.signal.v1.DesktopReleased
-	(*SessionDescription)(nil), // 24: ankidesk.signal.v1.SessionDescription
-	(*IceCandidate)(nil),       // 25: ankidesk.signal.v1.IceCandidate
-	(*SessionEnd)(nil),         // 26: ankidesk.signal.v1.SessionEnd
-	(*SessionEnded)(nil),       // 27: ankidesk.signal.v1.SessionEnded
-	(*AuthFailureReport)(nil),  // 28: ankidesk.signal.v1.AuthFailureReport
-	(*ServerError)(nil),        // 29: ankidesk.signal.v1.ServerError
-	(*Kicked)(nil),             // 30: ankidesk.signal.v1.Kicked
-	(*TakeoverPrompt)(nil),     // 31: ankidesk.signal.v1.TakeoverPrompt
-	(*TakeoverDecision)(nil),   // 32: ankidesk.signal.v1.TakeoverDecision
+	(RelayAction)(0),           // 5: ankidesk.signal.v1.RelayAction
+	(RelayState)(0),            // 6: ankidesk.signal.v1.RelayState
+	(*ClientMessage)(nil),      // 7: ankidesk.signal.v1.ClientMessage
+	(*ServerMessage)(nil),      // 8: ankidesk.signal.v1.ServerMessage
+	(*Challenge)(nil),          // 9: ankidesk.signal.v1.Challenge
+	(*Hello)(nil),              // 10: ankidesk.signal.v1.Hello
+	(*ContinuityClaim)(nil),    // 11: ankidesk.signal.v1.ContinuityClaim
+	(*HelloAck)(nil),           // 12: ankidesk.signal.v1.HelloAck
+	(*Ping)(nil),               // 13: ankidesk.signal.v1.Ping
+	(*Pong)(nil),               // 14: ankidesk.signal.v1.Pong
+	(*PresenceUpdate)(nil),     // 15: ankidesk.signal.v1.PresenceUpdate
+	(*DeviceListChanged)(nil),  // 16: ankidesk.signal.v1.DeviceListChanged
+	(*TransferRequest)(nil),    // 17: ankidesk.signal.v1.TransferRequest
+	(*TransferInvite)(nil),     // 18: ankidesk.signal.v1.TransferInvite
+	(*ConnectRequest)(nil),     // 19: ankidesk.signal.v1.ConnectRequest
+	(*IncomingConnect)(nil),    // 20: ankidesk.signal.v1.IncomingConnect
+	(*ConnectResponse)(nil),    // 21: ankidesk.signal.v1.ConnectResponse
+	(*IceServer)(nil),          // 22: ankidesk.signal.v1.IceServer
+	(*SessionReady)(nil),       // 23: ankidesk.signal.v1.SessionReady
+	(*DesktopRelease)(nil),     // 24: ankidesk.signal.v1.DesktopRelease
+	(*DesktopReleased)(nil),    // 25: ankidesk.signal.v1.DesktopReleased
+	(*SessionDescription)(nil), // 26: ankidesk.signal.v1.SessionDescription
+	(*IceCandidate)(nil),       // 27: ankidesk.signal.v1.IceCandidate
+	(*SessionEnd)(nil),         // 28: ankidesk.signal.v1.SessionEnd
+	(*SessionEnded)(nil),       // 29: ankidesk.signal.v1.SessionEnded
+	(*AuthFailureReport)(nil),  // 30: ankidesk.signal.v1.AuthFailureReport
+	(*ServerError)(nil),        // 31: ankidesk.signal.v1.ServerError
+	(*Kicked)(nil),             // 32: ankidesk.signal.v1.Kicked
+	(*TakeoverPrompt)(nil),     // 33: ankidesk.signal.v1.TakeoverPrompt
+	(*TakeoverDecision)(nil),   // 34: ankidesk.signal.v1.TakeoverDecision
+	(*RelayRequest)(nil),       // 35: ankidesk.signal.v1.RelayRequest
+	(*RelayUpdate)(nil),        // 36: ankidesk.signal.v1.RelayUpdate
 }
 var file_ankidesk_signal_v1_signal_proto_depIdxs = []int32{
-	8,  // 0: ankidesk.signal.v1.ClientMessage.hello:type_name -> ankidesk.signal.v1.Hello
-	11, // 1: ankidesk.signal.v1.ClientMessage.ping:type_name -> ankidesk.signal.v1.Ping
-	17, // 2: ankidesk.signal.v1.ClientMessage.connect_request:type_name -> ankidesk.signal.v1.ConnectRequest
-	19, // 3: ankidesk.signal.v1.ClientMessage.connect_response:type_name -> ankidesk.signal.v1.ConnectResponse
-	24, // 4: ankidesk.signal.v1.ClientMessage.sdp:type_name -> ankidesk.signal.v1.SessionDescription
-	25, // 5: ankidesk.signal.v1.ClientMessage.ice:type_name -> ankidesk.signal.v1.IceCandidate
-	26, // 6: ankidesk.signal.v1.ClientMessage.session_end:type_name -> ankidesk.signal.v1.SessionEnd
-	28, // 7: ankidesk.signal.v1.ClientMessage.auth_failure_report:type_name -> ankidesk.signal.v1.AuthFailureReport
-	15, // 8: ankidesk.signal.v1.ClientMessage.transfer_request:type_name -> ankidesk.signal.v1.TransferRequest
-	22, // 9: ankidesk.signal.v1.ClientMessage.desktop_release:type_name -> ankidesk.signal.v1.DesktopRelease
-	32, // 10: ankidesk.signal.v1.ClientMessage.takeover_decision:type_name -> ankidesk.signal.v1.TakeoverDecision
-	7,  // 11: ankidesk.signal.v1.ServerMessage.challenge:type_name -> ankidesk.signal.v1.Challenge
-	10, // 12: ankidesk.signal.v1.ServerMessage.hello_ack:type_name -> ankidesk.signal.v1.HelloAck
-	12, // 13: ankidesk.signal.v1.ServerMessage.pong:type_name -> ankidesk.signal.v1.Pong
-	13, // 14: ankidesk.signal.v1.ServerMessage.presence_update:type_name -> ankidesk.signal.v1.PresenceUpdate
-	14, // 15: ankidesk.signal.v1.ServerMessage.device_list_changed:type_name -> ankidesk.signal.v1.DeviceListChanged
-	18, // 16: ankidesk.signal.v1.ServerMessage.incoming_connect:type_name -> ankidesk.signal.v1.IncomingConnect
-	21, // 17: ankidesk.signal.v1.ServerMessage.session_ready:type_name -> ankidesk.signal.v1.SessionReady
-	24, // 18: ankidesk.signal.v1.ServerMessage.sdp:type_name -> ankidesk.signal.v1.SessionDescription
-	25, // 19: ankidesk.signal.v1.ServerMessage.ice:type_name -> ankidesk.signal.v1.IceCandidate
-	27, // 20: ankidesk.signal.v1.ServerMessage.session_ended:type_name -> ankidesk.signal.v1.SessionEnded
-	29, // 21: ankidesk.signal.v1.ServerMessage.error:type_name -> ankidesk.signal.v1.ServerError
-	30, // 22: ankidesk.signal.v1.ServerMessage.kicked:type_name -> ankidesk.signal.v1.Kicked
-	16, // 23: ankidesk.signal.v1.ServerMessage.transfer_invite:type_name -> ankidesk.signal.v1.TransferInvite
-	23, // 24: ankidesk.signal.v1.ServerMessage.desktop_released:type_name -> ankidesk.signal.v1.DesktopReleased
-	31, // 25: ankidesk.signal.v1.ServerMessage.takeover_prompt:type_name -> ankidesk.signal.v1.TakeoverPrompt
-	9,  // 26: ankidesk.signal.v1.Hello.claims:type_name -> ankidesk.signal.v1.ContinuityClaim
-	0,  // 27: ankidesk.signal.v1.ConnectResponse.reject_reason:type_name -> ankidesk.signal.v1.RejectReason
-	20, // 28: ankidesk.signal.v1.SessionReady.ice_servers:type_name -> ankidesk.signal.v1.IceServer
-	1,  // 29: ankidesk.signal.v1.SessionDescription.type:type_name -> ankidesk.signal.v1.SdpType
-	2,  // 30: ankidesk.signal.v1.SessionEnded.reason:type_name -> ankidesk.signal.v1.EndReason
-	3,  // 31: ankidesk.signal.v1.ServerError.code:type_name -> ankidesk.signal.v1.ErrorCode
-	4,  // 32: ankidesk.signal.v1.Kicked.reason:type_name -> ankidesk.signal.v1.KickReason
-	33, // [33:33] is the sub-list for method output_type
-	33, // [33:33] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	10, // 0: ankidesk.signal.v1.ClientMessage.hello:type_name -> ankidesk.signal.v1.Hello
+	13, // 1: ankidesk.signal.v1.ClientMessage.ping:type_name -> ankidesk.signal.v1.Ping
+	19, // 2: ankidesk.signal.v1.ClientMessage.connect_request:type_name -> ankidesk.signal.v1.ConnectRequest
+	21, // 3: ankidesk.signal.v1.ClientMessage.connect_response:type_name -> ankidesk.signal.v1.ConnectResponse
+	26, // 4: ankidesk.signal.v1.ClientMessage.sdp:type_name -> ankidesk.signal.v1.SessionDescription
+	27, // 5: ankidesk.signal.v1.ClientMessage.ice:type_name -> ankidesk.signal.v1.IceCandidate
+	28, // 6: ankidesk.signal.v1.ClientMessage.session_end:type_name -> ankidesk.signal.v1.SessionEnd
+	30, // 7: ankidesk.signal.v1.ClientMessage.auth_failure_report:type_name -> ankidesk.signal.v1.AuthFailureReport
+	17, // 8: ankidesk.signal.v1.ClientMessage.transfer_request:type_name -> ankidesk.signal.v1.TransferRequest
+	24, // 9: ankidesk.signal.v1.ClientMessage.desktop_release:type_name -> ankidesk.signal.v1.DesktopRelease
+	34, // 10: ankidesk.signal.v1.ClientMessage.takeover_decision:type_name -> ankidesk.signal.v1.TakeoverDecision
+	35, // 11: ankidesk.signal.v1.ClientMessage.relay_request:type_name -> ankidesk.signal.v1.RelayRequest
+	9,  // 12: ankidesk.signal.v1.ServerMessage.challenge:type_name -> ankidesk.signal.v1.Challenge
+	12, // 13: ankidesk.signal.v1.ServerMessage.hello_ack:type_name -> ankidesk.signal.v1.HelloAck
+	14, // 14: ankidesk.signal.v1.ServerMessage.pong:type_name -> ankidesk.signal.v1.Pong
+	15, // 15: ankidesk.signal.v1.ServerMessage.presence_update:type_name -> ankidesk.signal.v1.PresenceUpdate
+	16, // 16: ankidesk.signal.v1.ServerMessage.device_list_changed:type_name -> ankidesk.signal.v1.DeviceListChanged
+	20, // 17: ankidesk.signal.v1.ServerMessage.incoming_connect:type_name -> ankidesk.signal.v1.IncomingConnect
+	23, // 18: ankidesk.signal.v1.ServerMessage.session_ready:type_name -> ankidesk.signal.v1.SessionReady
+	26, // 19: ankidesk.signal.v1.ServerMessage.sdp:type_name -> ankidesk.signal.v1.SessionDescription
+	27, // 20: ankidesk.signal.v1.ServerMessage.ice:type_name -> ankidesk.signal.v1.IceCandidate
+	29, // 21: ankidesk.signal.v1.ServerMessage.session_ended:type_name -> ankidesk.signal.v1.SessionEnded
+	31, // 22: ankidesk.signal.v1.ServerMessage.error:type_name -> ankidesk.signal.v1.ServerError
+	32, // 23: ankidesk.signal.v1.ServerMessage.kicked:type_name -> ankidesk.signal.v1.Kicked
+	18, // 24: ankidesk.signal.v1.ServerMessage.transfer_invite:type_name -> ankidesk.signal.v1.TransferInvite
+	25, // 25: ankidesk.signal.v1.ServerMessage.desktop_released:type_name -> ankidesk.signal.v1.DesktopReleased
+	33, // 26: ankidesk.signal.v1.ServerMessage.takeover_prompt:type_name -> ankidesk.signal.v1.TakeoverPrompt
+	36, // 27: ankidesk.signal.v1.ServerMessage.relay_update:type_name -> ankidesk.signal.v1.RelayUpdate
+	11, // 28: ankidesk.signal.v1.Hello.claims:type_name -> ankidesk.signal.v1.ContinuityClaim
+	0,  // 29: ankidesk.signal.v1.ConnectResponse.reject_reason:type_name -> ankidesk.signal.v1.RejectReason
+	22, // 30: ankidesk.signal.v1.SessionReady.ice_servers:type_name -> ankidesk.signal.v1.IceServer
+	36, // 31: ankidesk.signal.v1.SessionReady.relay_grant:type_name -> ankidesk.signal.v1.RelayUpdate
+	1,  // 32: ankidesk.signal.v1.SessionDescription.type:type_name -> ankidesk.signal.v1.SdpType
+	2,  // 33: ankidesk.signal.v1.SessionEnded.reason:type_name -> ankidesk.signal.v1.EndReason
+	3,  // 34: ankidesk.signal.v1.ServerError.code:type_name -> ankidesk.signal.v1.ErrorCode
+	4,  // 35: ankidesk.signal.v1.Kicked.reason:type_name -> ankidesk.signal.v1.KickReason
+	5,  // 36: ankidesk.signal.v1.RelayRequest.action:type_name -> ankidesk.signal.v1.RelayAction
+	6,  // 37: ankidesk.signal.v1.RelayUpdate.state:type_name -> ankidesk.signal.v1.RelayState
+	22, // 38: ankidesk.signal.v1.RelayUpdate.ice_servers:type_name -> ankidesk.signal.v1.IceServer
+	39, // [39:39] is the sub-list for method output_type
+	39, // [39:39] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_ankidesk_signal_v1_signal_proto_init() }
@@ -2814,6 +3219,7 @@ func file_ankidesk_signal_v1_signal_proto_init() {
 		(*ClientMessage_TransferRequest)(nil),
 		(*ClientMessage_DesktopRelease)(nil),
 		(*ClientMessage_TakeoverDecision)(nil),
+		(*ClientMessage_RelayRequest)(nil),
 	}
 	file_ankidesk_signal_v1_signal_proto_msgTypes[1].OneofWrappers = []any{
 		(*ServerMessage_Challenge)(nil),
@@ -2831,14 +3237,15 @@ func file_ankidesk_signal_v1_signal_proto_init() {
 		(*ServerMessage_TransferInvite)(nil),
 		(*ServerMessage_DesktopReleased)(nil),
 		(*ServerMessage_TakeoverPrompt)(nil),
+		(*ServerMessage_RelayUpdate)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ankidesk_signal_v1_signal_proto_rawDesc), len(file_ankidesk_signal_v1_signal_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   28,
+			NumEnums:      7,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

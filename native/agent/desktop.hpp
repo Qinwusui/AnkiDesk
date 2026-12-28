@@ -4,6 +4,7 @@
 #include "../session/control.hpp"
 #include "../session/video_profile.hpp"
 #include "continuity.hpp"
+#include "relay_budget.hpp"
 #include "../session/ice_restart.hpp"
 #include <deque>
 #include <vector>
@@ -29,7 +30,7 @@ class DesktopSession {
     unsigned preferredCodec = 0;
     auth::Secret<32> accountSecret;
     bool bindAccountSdp = false;
-    AccessSecret supplied, passwordToRemember;
+    AccessSecret supplied, passwordToRemember, retryPassword;
     bool password = false, completedProof = false;
     bool rememberPassword = false, usedSavedPassword = false, savedPasswordCleared = false;
     bool crossAccount = false, peerMobile = false, peerDesktop = false, peerMac = false;
@@ -46,6 +47,14 @@ class DesktopSession {
     bool peerAllowed() const;
     void updatePeerKind();
     std::string sid, peer;
+    relayBudget::Lease budget;
+    bool preferRelay = false, relayRetried = false, canRequestRelay = false;
+    bool relayRequestPending = false, relayRenewPending = false;
+    Clock::time_point relayRequestAt{};
+    bool retryRelay();
+    void request();
+    void relayUpdate(wire::View);
+    void clearOutput();
     bool host = false, localDescription = false, remoteDescription = false, relay = false;
 #ifdef AD_TEST_ORIGIN
     bool inputProbe = false, forceTls = false, tamperProof = false;

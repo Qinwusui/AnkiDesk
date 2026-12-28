@@ -24,6 +24,7 @@ enum class SignalingEndReason {
     NotAuthorized,
     HostBusy,
     CodeDisabled,
+    RelayDenied,
 }
 
 enum class SignalingKickReason {
@@ -46,6 +47,8 @@ sealed interface SignalingEvent {
         val peerDeviceId: String = "",
         val peerDeviceName: String = "",
         val peerPlatform: String = "",
+        val canRequestRelay: Boolean = false,
+        val relayGrant: RelayUpdate? = null,
     ) : SignalingEvent
 
     data class RemoteSdp(val sessionId: String, val type: SignalingSdpType, val sdp: String) : SignalingEvent
@@ -81,6 +84,19 @@ interface SignalingService {
 
     suspend fun requestConnectionByCode(sessionId: String, connectCode: String): Unit =
         error("Connect code signaling unavailable")
+
+    suspend fun requestConnectionWithAccountAuth(sessionId: String, targetDeviceId: String, preferRelay: Boolean) {
+        check(!preferRelay) { "Relay signaling unavailable" }
+        requestConnectionWithAccountAuth(sessionId, targetDeviceId)
+    }
+
+    suspend fun requestConnectionByCode(sessionId: String, connectCode: String, preferRelay: Boolean) {
+        check(!preferRelay) { "Relay signaling unavailable" }
+        requestConnectionByCode(sessionId, connectCode)
+    }
+
+    suspend fun sendRelayRequest(sessionId: String, sequence: Long, action: RelayAction, grantId: String): Unit =
+        error("Relay signaling unavailable")
 
     suspend fun sendConnectResponse(
         sessionId: String,

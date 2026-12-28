@@ -204,6 +204,8 @@ void Viewer::displaySession(const Json &init, ctl::Grant &proof, const std::stri
             require(!screens[i].invalid);
         for (unsigned n = 0; n < 16 && pending(); n++) {
             auto frame = readFrame();
+            if (relayDescription(frame))
+                continue;
             auto msg = wire::single(frame, 2);
             if (msg.tag == 8) {
                 require(ctl::explicitDisconnect(frame));

@@ -13,7 +13,7 @@ class Pulse {
     bool enabled = false, host = false, started = false, holding = false, terminal = false;
     Time last{}, next{}, until{}, replyAfter{}, sentAt{};
     int measuredRtt = -1;
-    bool awaitingEpoch = false, restarting = false;
+    bool awaitingEpoch = false, restarting = false, restartRequested = false;
     std::string nonce;
     std::mutex lock;
     std::string epoch;
@@ -69,30 +69,52 @@ class Pulse {
     bool expired() const { return terminal; }
     // No delayed round trip from the old path can unlock a restart. Do not
     // reset last/until: gathering, WSS rejoin and the new probe share 15 s.
+    void requestRestart(Time now) {
+        require(started && !terminal);
+        if (!enabled && !holding) {
+            // Budget-only KMP peers need a bounded rotation gate even when
+            // the ordinary desktop heartbeat was not negotiated.
+            holding = true;
+            blocked = true;
+            until = now + std::chrono::seconds(15);
+        } else
+            quarantine(now);
+        restartRequested = true;
+    }
     void beginRestart(Time now) {
-        require(enabled && holding && !restarting && !terminal && now < until);
+        require(holding && !restarting && !terminal && now < until);
+        restartRequested = false;
         restarting = true;
         nonce.clear();
     }
     void finishRestart(Time now) {
         require(restarting && holding && !terminal && now < until);
-        if (host)
+        if (host && enabled)
             rotateInput();
+        if (!enabled) {
+            holding = false;
+            blocked = false;
+        }
         restarting = false;
         next = now;
     }
     bool tick(Time now, bool disconnected, auto send) {
         if (terminal)
             return false;
-        if (!enabled)
-            return !disconnected;
+        if (!enabled) {
+            if (holding && now >= until) {
+                terminal = true;
+                return false;
+            }
+            return holding || !disconnected;
+        }
         if (disconnected || now - last >= std::chrono::seconds(3))
             quarantine(now);
         if (holding && now >= until) {
             terminal = true;
             return false;
         }
-        if (!disconnected && !restarting && now >= next) {
+        if (!disconnected && !restarting && !restartRequested && now >= next) {
             if (nonce.empty()) {
                 nonce = random();
                 sentAt = now;
@@ -115,7 +137,7 @@ class Pulse {
             terminal = true;
             return;
         }
-        if (restarting)
+        if (restarting || restartRequested)
             return;
         auto challenge = single(payload, 2, 1).bytes;
         require(challenge.size() == 16);

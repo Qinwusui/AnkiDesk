@@ -256,9 +256,10 @@ class Clipboard {
   public:
     Pending pending;
     bool automatic() const { return !closed && autoSync; }
-    void configure(bool autoEnabled, bool mobile) {
+    void configure(bool autoEnabled, bool mobile, bool relayed = false) {
         autoSync = autoEnabled;
         peerMobile = mobile;
+        wire.allowImages(!relayed);
     }
     // Keep the optional channel but revoke unfinished approvals. The ordered
     // exchange retains its monotonic offer IDs, so an old decision cannot

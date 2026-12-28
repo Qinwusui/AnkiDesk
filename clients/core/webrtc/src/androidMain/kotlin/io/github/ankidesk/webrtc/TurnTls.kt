@@ -32,30 +32,60 @@ internal fun createWithTurnTls(
     proxy: EffectiveProxy = EffectiveProxy(),
     create: (List<IceServerConfig>) -> AnkiPeerConnection,
 ): AnkiPeerConnection {
-    val turnsServer =
-        servers.firstNotNullOfOrNull { cfg ->
-            cfg.urls.firstOrNull { it.startsWith("turns:") }?.let { cfg to it }
-        }
-    val useBridge =
-        (proxy.isNonDirect && turnsServer != null) ||
-            (forceRelay && servers.singleOrNull()?.urls?.singleOrNull()?.startsWith("turns:") == true)
-    if (!useBridge) return create(servers)
-    val server = turnsServer?.first ?: servers.single()
-    val url = turnsServer?.second ?: server.urls.single()
-    val origin = turnTlsOrigin(url) ?: return create(servers)
-    val relay = TurnTls(origin.first, origin.second, proxy)
+    if (proxy.mode.isManual && !proxy.isManualActive) throw ProxyFailureException("invalid-proxy")
+    val hasTurn = servers.any { cfg -> cfg.urls.any(::isTurnUrl) }
+    // A STUN-only direct session must not escape a configured manual proxy.
+    if (proxy.mode.isManual && !hasTurn) throw ProxyFailureException("relay-unavailable")
+    val origin = bridgeOrigin(servers, forceRelay, proxy)
+    val relay = origin?.let { TurnTls(it.first, it.second, proxy) }
+    fun endpoints(configs: List<IceServerConfig>): List<IceServerConfig> {
+        if (relay == null) return configs
+        val server = configs.first { cfg -> cfg.urls.any { turnTlsOrigin(it) == origin } }
+        return listOf(server.copy(urls = listOf(relay.localUrl)))
+    }
     try {
-        val peer = create(listOf(server.copy(urls = listOf(relay.localUrl))))
+        val peer = create(endpoints(servers))
         return object : AnkiPeerConnection by peer {
+            private val lifecycle = kotlinx.coroutines.sync.Mutex()
+            private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+            override suspend fun updateRelayServers(servers: List<IceServerConfig>): Boolean {
+                lifecycle.lock()
+                try {
+                    if (closed.get() || servers.none { cfg -> cfg.urls.any(::isTurnUrl) }) return false
+                    // Keep the loopback listener and proxy policy across credential rotation.
+                    // Origin/transport changes need a rebuilt peer; never pass public URLs
+                    // straight into native WebRTC when a bridge was selected.
+                    val replacementOrigin = runCatching { bridgeOrigin(servers, forceRelay, proxy) }.getOrElse { return false }
+                    if (replacementOrigin != origin) return false
+                    return peer.updateRelayServers(endpoints(servers))
+                } finally {
+                    lifecycle.unlock()
+                }
+            }
+
             override fun close() {
-                relay.close()
-                peer.close()
+                if (!closed.compareAndSet(false, true)) return
+                try {
+                    peer.close()
+                } finally {
+                    relay?.close()
+                }
             }
         }
     } catch (e: Throwable) {
-        relay.close()
+        relay?.close()
         throw e
     }
+}
+
+private fun bridgeOrigin(servers: List<IceServerConfig>, forceRelay: Boolean, proxy: EffectiveProxy): Pair<String, Int>? {
+    val hasTurn = servers.any { cfg -> cfg.urls.any(::isTurnUrl) }
+    val required = (proxy.isNonDirect && hasTurn) ||
+        (forceRelay && servers.singleOrNull()?.urls?.singleOrNull()?.startsWith("turns:", ignoreCase = true) == true)
+    if (!required) return null
+    return servers.firstNotNullOfOrNull { cfg -> cfg.urls.firstNotNullOfOrNull(::turnTlsOrigin) }
+        ?: throw ProxyFailureException("relay-unavailable")
 }
 
 private val endpoint = Regex("turns:([A-Za-z0-9.-]{1,253}):([0-9]{1,5})\\?transport=tcp")
@@ -71,6 +101,10 @@ internal class TurnTls(
     private val port: Int,
     private val proxy: EffectiveProxy = EffectiveProxy(),
 ) : Closeable {
+    init {
+        require(!proxy.mode.isManual || proxy.isManualActive) { "invalid-proxy" }
+    }
+
     private val listener = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val slots = Semaphore(4)
@@ -99,6 +133,8 @@ internal class TurnTls(
         thread(isDaemon = true, name = "AnkiDesk TURN TLS") {
             try {
                 block()
+            } catch (_: ProxyFailureException) {
+                // Authentication/tunnelling failure closes this candidate without direct fallback.
             } catch (_: java.io.IOException) {
                 // Refused connection, certificate rejection and shutdown close this ICE candidate.
             }
@@ -180,15 +216,17 @@ private fun resolveProxyFor(host: String, port: Int, proxy: EffectiveProxy): Eff
         ProxyMode.Direct -> EffectiveProxy(ProxyMode.Direct)
         ProxyMode.System -> {
             val chosen =
-                runCatching {
+                try {
                     ProxySelector.getDefault()?.select(URI("https://$host:$port"))?.firstOrNull()
-                }.getOrNull()
+                } catch (e: Exception) {
+                    throw ProxyFailureException("proxy-unreachable", e)
+                }
             if (chosen == null || chosen.type() == Proxy.Type.DIRECT) {
                 EffectiveProxy(ProxyMode.Direct)
             } else {
                 val addr = chosen.address() as? InetSocketAddress
-                if (addr == null) {
-                    EffectiveProxy(ProxyMode.Direct)
+                if (addr == null || addr.hostString.isBlank() || addr.port !in 1..65535) {
+                    throw ProxyFailureException("invalid-proxy")
                 } else {
                     EffectiveProxy(if (chosen.type() == Proxy.Type.SOCKS) ProxyMode.Socks5 else ProxyMode.Http, addr.hostString, addr.port)
                 }

@@ -75,14 +75,14 @@ void testParseUri() {
     assert(c && c->mode == Mode::Socks5 && c->host == "proxy.example.com" && c->port == 1081 &&
            c->username.empty() && c->password.empty() && !c->hasPassword);
 
-    auto d = parseUri("192.168.1.5:3128", Mode::Http);
-    assert(d && d->mode == Mode::Http && d->host == "192.168.1.5" && d->port == 3128);
+    auto d = parseUri("192.0.2.123:3128", Mode::Http);
+    assert(d && d->mode == Mode::Http && d->host == "192.0.2.123" && d->port == 3128);
 
     assert(!parseUri("ftp://127.0.0.1:21"));
     assert(!parseUri("http://127.0.0.1:0"));
     assert(!parseUri("http://127.0.0.1:70000"));
     assert(!parseUri("http://127.0.0.1"));
-    assert(!parseUri("http://bad host:8080"));
+    assert(!parseUri("http://bad.invalid host:8080"));
     assert(!parseUri("http://user:bad\r\npass@127.0.0.1:8080"));
     std::cout << "PASS parseUri\n";
 }
@@ -168,13 +168,13 @@ void testErrorClassificationAndRuntime() {
     cfg.host = "127.0.0.1";
     cfg.port = 1;
     Runtime rt("", cfg);
-    assert(rt.resolve("https://example.com").active());
+    assert(rt.resolve("https://example.invalid").active());
     rt.degrade("proxy-unreachable");
     assert(rt.degraded());
-    assert(!rt.resolve("https://example.com").active());
+    assert(!rt.resolve("https://example.invalid").active());
     assert(rt.snapshot().mode == Mode::Http && rt.snapshot().activeMode == Mode::Direct);
     rt.recover();
-    assert(!rt.degraded() && rt.resolve("https://example.com").active());
+    assert(!rt.degraded() && rt.resolve("https://example.invalid").active());
     std::cout << "PASS error classification and runtime degradation\n";
 }
 

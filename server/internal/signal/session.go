@@ -170,6 +170,8 @@ func endReasonToDB(reason signalv1.EndReason) string {
 		return "not_authorized"
 	case signalv1.EndReason_END_REASON_HOST_BUSY:
 		return "host_busy"
+	case signalv1.EndReason_END_REASON_RELAY_DENIED:
+		return "relay_denied"
 	case signalv1.EndReason_END_REASON_CODE_DISABLED:
 		return "code_disabled"
 	default:

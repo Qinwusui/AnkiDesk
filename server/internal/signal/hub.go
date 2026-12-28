@@ -6,13 +6,13 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
-	"github.com/redis/go-redis/v9"
 	"log/slog"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Qinwusui/AnkiDesk/server/internal/account"
@@ -37,7 +37,12 @@ type DeviceService interface {
 
 // TURNIssuer issues session-scoped STUN/TURN credentials.
 type TURNIssuer interface {
-	IssueCredentials(sessionID string, ttl time.Duration) *signalv1.IceServer
+	Issue(ctx context.Context, sessionID string, ttl time.Duration, directOnly bool) (*signalv1.IceServer, error)
+}
+
+// Managed relays cannot consult the local session guard on each allocation.
+type turnRevoker interface {
+	Revoke(ctx context.Context, username string) error
 }
 
 // Config configures a signaling Hub.
@@ -46,6 +51,8 @@ type Config struct {
 	Accounts        Authenticator
 	Devices         DeviceService
 	TURN            TURNIssuer
+	RelayBudget     RelayBudget
+	DirectOnly      bool
 	Sessions        SessionStore
 	Limiter         ratelimit.Limiter
 	TamperSDP       bool
@@ -59,6 +66,9 @@ type clientConn struct {
 	signingKey    []byte
 	continuity    bool
 	keyHash       [32]byte
+	cloudflareTLS bool
+	relayBudget   bool
+	relayRequired bool
 	parallelFiles bool // Independent signed file leases per distinct peer.
 	ws            *websocket.Conn
 	userID        string
@@ -119,6 +129,12 @@ func (c *clientConn) closeWith(last *signalv1.ServerMessage) {
 }
 
 type liveSession struct {
+	relayReady         bool
+	preferRelay        bool
+	relayBusy          bool
+	relaySeq           uint64
+	grant              *relayGrant
+	turnUsername       string
 	signedOffer        bool
 	releasePending     bool
 	crossAccount       bool
@@ -145,6 +161,8 @@ type Hub struct {
 	accounts      Authenticator
 	devices       DeviceService
 	turn          TURNIssuer
+	budget        RelayBudget
+	directOnly    bool
 	sessions      SessionStore
 	limiter       ratelimit.Limiter
 	tamperSDP     bool
@@ -172,6 +190,8 @@ func NewHub(cfg Config) *Hub {
 		accounts:      cfg.Accounts,
 		devices:       cfg.Devices,
 		turn:          cfg.TURN,
+		budget:        cfg.RelayBudget,
+		directOnly:    cfg.DirectOnly,
 		sessions:      cfg.Sessions,
 		limiter:       cfg.Limiter,
 		tamperSDP:     cfg.TamperSDP,
@@ -194,7 +214,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = ws.CloseNow() }()
 
 	ctx := r.Context()
-	conn, ok := h.authenticateConn(ctx, ws, r.RemoteAddr, r.Header.Get("X-AnkiDesk-Transfer-Slots") == "5")
+	conn, ok := h.authenticateConn(ctx, ws, r.RemoteAddr, r.Header)
 	if !ok {
 		return
 	}
@@ -266,7 +286,7 @@ func (h *Hub) NotifyDeviceChanged(userID, revokedDeviceID string) {
 	}
 }
 
-func (h *Hub) authenticateConn(ctx context.Context, ws *websocket.Conn, remoteAddr string, parallelFiles bool) (*clientConn, bool) {
+func (h *Hub) authenticateConn(ctx context.Context, ws *websocket.Conn, remoteAddr string, headers http.Header) (*clientConn, bool) {
 	nonce, err := randomNonce()
 	if err != nil {
 		return nil, false
@@ -307,8 +327,11 @@ func (h *Hub) authenticateConn(ctx context.Context, ws *websocket.Conn, remoteAd
 	conn := &clientConn{
 		signingKey:    append([]byte(nil), rec.PublicKey...),
 		continuity:    hello.GetSupportsContinuity(),
+		relayBudget:   hello.GetSupportsRelayBudget(),
+		relayRequired: hello.GetRelayRequired(),
 		keyHash:       sha256.Sum256(rec.PublicKey),
-		parallelFiles: parallelFiles,
+		parallelFiles: headers.Get("X-AnkiDesk-Transfer-Slots") == "5",
+		cloudflareTLS: headers.Get("X-AnkiDesk-Cloudflare-TLS") == "1",
 		ws:            ws,
 		userID:        user.ID,
 		deviceID:      rec.ID,
@@ -433,9 +456,11 @@ func (h *Hub) dispatchMessage(ctx context.Context, conn *clientConn, msg *signal
 		conn.send(&signalv1.ServerMessage{
 			Payload: &signalv1.ServerMessage_Pong{Pong: &signalv1.Pong{Nonce: p.Ping.GetNonce()}},
 		})
+	case *signalv1.ClientMessage_RelayRequest:
+		h.handleRelay(ctx, conn, p.RelayRequest)
 	case *signalv1.ClientMessage_TransferRequest:
 		req := p.TransferRequest
-		if req.GetRoute() < 1 || req.GetRoute() > 3 {
+		if req.GetRoute() < 1 || req.GetRoute() > 3 || (h.guarded() && req.GetRoute() != 1) {
 			h.sendSessionEnded(conn, req.GetSessionId(), signalv1.EndReason_END_REASON_REJECTED)
 			return
 		}
@@ -629,7 +654,14 @@ func (h *Hub) requestSession(ctx context.Context, conn *clientConn, req *signalv
 		h.sendSessionEnded(conn, sid, signalv1.EndReason_END_REASON_HOST_BUSY)
 		return
 	}
+	preferRelay := h.guarded() && (req.GetPreferRelay() || conn.relayRequired || targetConn.relayRequired)
+	if preferRelay && (route != 0 || !conn.relayBudget || !targetConn.relayBudget || h.directOnly || h.budget == nil) {
+		h.mu.Unlock()
+		h.sendSessionEnded(conn, sid, signalv1.EndReason_END_REASON_RELAY_DENIED)
+		return
+	}
 	sess := &liveSession{
+		preferRelay:        preferRelay,
 		id:                 sid,
 		userID:             conn.userID,
 		controllerUserID:   conn.userID,
@@ -736,7 +768,7 @@ func (h *Hub) handleConnectResponse(ctx context.Context, conn *clientConn, resp 
 		h.endLocked(ctx, sess, signalv1.EndReason_END_REASON_NOT_AUTHORIZED, conn.deviceID)
 		return
 	}
-	if !resp.GetAccepted() || (sess.transferRoute != 0 && !resp.GetAllowAccountAuth()) {
+	if !resp.GetAccepted() || (sess.transferRoute != 0 && !resp.GetAllowAccountAuth()) || (h.guarded() && sess.transferRoute > 1) {
 		reason := signalv1.EndReason_END_REASON_REJECTED
 		if !resp.GetAccepted() && resp.GetRejectReason() == signalv1.RejectReason_REJECT_REASON_BUSY {
 			reason = signalv1.EndReason_END_REASON_HOST_BUSY
@@ -767,16 +799,62 @@ func (h *Hub) handleConnectResponse(ctx context.Context, conn *clientConn, resp 
 		}
 	}
 	var iceServers []*signalv1.IceServer
-	if h.turn != nil {
-		iceServers = append(iceServers, h.turn.IssueCredentials(sid, relayCredentialTTL))
+	var turnUsername string
+	var initial *relayGrant
+	if sess.preferRelay {
+		// A failed P2P attempt or an explicit proxy starts a new, independently
+		// accepted session. Neither peer receives credentials before authorization.
+		if h.directOnly || h.budget == nil || h.turn == nil || !ctrlConn.relayBudget || !hostConn.relayBudget || sess.transferRoute != 0 {
+			h.endIfCurrent(sess, signalv1.EndReason_END_REASON_RELAY_DENIED, "")
+			return
+		}
+		op, cancel := context.WithTimeout(ctx, 9*time.Second)
+		grant, ice, err := h.authorizeRelay(op, sess, nil)
+		cancel()
+		if err != nil {
+			h.endIfCurrent(sess, signalv1.EndReason_END_REASON_RELAY_DENIED, "")
+			return
+		}
+		initial = grant
+		iceServers = []*signalv1.IceServer{ice}
+	} else if h.turn != nil {
+		// External issuance can take seconds. Keep it outside the hub lock and
+		// recheck ownership before depositing a reconnect lease or sending keys.
+		ice, err := h.turn.Issue(ctx, sid, relayCredentialTTL, h.guarded() || sess.transferRoute == 1)
+		if err != nil {
+			h.log.Warn("TURN credential unavailable", "error", err)
+			if sess.transferRoute >= 2 {
+				h.endIfCurrent(sess, signalv1.EndReason_END_REASON_TIMEOUT, "")
+				return
+			}
+		}
+		if ice != nil {
+			if h.guarded() {
+				ice = stunOnly(ice)
+			}
+			iceServers = append(iceServers, ice)
+			if _, managed := h.turn.(turnRevoker); managed {
+				turnUsername = ice.Username
+			}
+		}
+		h.mu.Lock()
+		if h.liveByID[sid] != sess || h.byDevice[sess.controller] != ctrlConn || h.byDevice[sess.host] != hostConn {
+			h.mu.Unlock()
+			h.revokeTURN(turnUsername)
+			h.endIfCurrent(sess, signalv1.EndReason_END_REASON_TARGET_OFFLINE, "")
+			return
+		}
+		sess.turnUsername = turnUsername
+		h.mu.Unlock()
 	}
 	var cp, hp []byte
 	var lease *continuityLease
-	if ctrlConn.continuity && hostConn.continuity && (len(accountSecret) == 32 || (sess.signedOffer && len(resp.GetDesktopChallenge()) == 32)) {
+	if initial == nil && ctrlConn.continuity && hostConn.continuity && (len(accountSecret) == 32 || (sess.signedOffer && len(resp.GetDesktopChallenge()) == 32)) {
 		cp, _ = randomNonce()
 		hp, _ = randomNonce()
 		if len(cp) == 32 && len(hp) == 32 {
 			r := leaseRecord{
+				TURNUsername:   turnUsername,
 				SignedOffer:    sess.signedOffer,
 				ID:             sid,
 				User:           sess.controllerUserID,
@@ -802,17 +880,38 @@ func (h *Hub) handleConnectResponse(ctx context.Context, conn *clientConn, resp 
 	h.mu.Lock()
 	if h.liveByID[sid] != sess || h.byDevice[sess.controller] != ctrlConn || h.byDevice[sess.host] != hostConn {
 		h.mu.Unlock()
+		if initial != nil {
+			h.releaseGrant(initial)
+		}
 		h.endIfCurrent(sess, signalv1.EndReason_END_REASON_TARGET_OFFLINE, "")
 		return
+	}
+	var grantUpdate *signalv1.RelayUpdate
+	if initial != nil {
+		sess.grant = initial
+		sess.relaySeq = 1
+		grantUpdate = initial.update(sid, 1)
+		if grantUpdate == nil {
+			h.endLocked(ctx, sess, signalv1.EndReason_END_REASON_RELAY_DENIED, "")
+			return
+		}
 	}
 	sess.lease = lease
 	if lease != nil {
 		h.scheduleLeaseLocked(sess)
 	}
-	readyFor := func(proof []byte, peerID, peerName, peerPlatform string) *signalv1.ServerMessage {
+	sess.relayReady = h.budget != nil && !h.directOnly && sess.transferRoute == 0 && ctrlConn.relayBudget && hostConn.relayBudget
+	readyFor := func(recipient *clientConn, proof []byte, peerID, peerName, peerPlatform string) *signalv1.ServerMessage {
+		var update *signalv1.RelayUpdate
+		if grantUpdate != nil {
+			update = proto.Clone(grantUpdate).(*signalv1.RelayUpdate)
+			update.IceServers = recipient.compatibleICE(iceServers)
+		}
 		return &signalv1.ServerMessage{Payload: &signalv1.ServerMessage_SessionReady{SessionReady: &signalv1.SessionReady{
 			SessionId:            sid,
-			IceServers:           iceServers,
+			IceServers:           recipient.compatibleICE(iceServers),
+			CanRequestRelay:      initial == nil && sess.relayReady && recipient == ctrlConn,
+			RelayGrant:           update,
 			AccountSessionSecret: accountSecret,
 			TransferRoute:        sess.transferRoute,
 			ContinuityProof:      proof,
@@ -822,12 +921,26 @@ func (h *Hub) handleConnectResponse(ctx context.Context, conn *clientConn, resp 
 			PeerPlatform:         peerPlatform,
 		}}}
 	}
-	delivered := ctrlConn.send(readyFor(cp, sess.host, sess.hostName, sess.hostPlatform)) &&
-		hostConn.send(readyFor(hp, sess.controller, sess.controllerName, sess.controllerPlatform))
+	delivered := ctrlConn.send(readyFor(ctrlConn, cp, sess.host, sess.hostName, sess.hostPlatform)) &&
+		hostConn.send(readyFor(hostConn, hp, sess.controller, sess.controllerName, sess.controllerPlatform))
 	h.mu.Unlock()
 	if !delivered {
 		h.endIfCurrent(sess, signalv1.EndReason_END_REASON_TARGET_OFFLINE, "")
 	}
+}
+
+// Legacy Windows workers reject the entire desktop grant if given an
+// unrecognized TLS origin. Retain P2P and UDP for them, without downgrading
+// the other peer or changing the self-hosted rollback configuration.
+func (c *clientConn) compatibleICE(ice []*signalv1.IceServer) []*signalv1.IceServer {
+	if c.platform != "windows" || c.cloudflareTLS || len(ice) != 1 {
+		return ice
+	}
+	s := ice[0]
+	if len(s.Urls) != 3 || s.Urls[2] != "turns:turn.cloudflare.com:443?transport=tcp" {
+		return ice
+	}
+	return []*signalv1.IceServer{{Urls: s.Urls[:2], Username: s.Username, Credential: s.Credential}}
 }
 
 func (h *Hub) handleForwardSDP(conn *clientConn, sdp *signalv1.SessionDescription) {
@@ -941,6 +1054,8 @@ func (h *Hub) endSession(ctx context.Context, sessionID string, reason signalv1.
 func (h *Hub) endLocked(ctx context.Context, sess *liveSession, reason signalv1.EndReason, senderDeviceID string) {
 	sessionID := sess.id
 	delete(h.liveByID, sessionID)
+	grant := sess.grant
+	sess.grant = nil
 	if sess.timer != nil {
 		sess.timer.Stop()
 	}
@@ -948,6 +1063,10 @@ func (h *Hub) endLocked(ctx context.Context, sess *liveSession, reason signalv1.
 	hostConn := h.byDevice[sess.host]
 	h.mu.Unlock()
 
+	if grant != nil {
+		h.releaseGrant(grant)
+	}
+	h.revokeTURN(sess.turnUsername)
 	if h.cache != nil && sess.lease != nil && !sess.releasePending {
 		_ = h.cache.Del(ctx, continuityPrefix+sessionID).Err()
 	}
@@ -960,6 +1079,21 @@ func (h *Hub) endLocked(ctx context.Context, sess *liveSession, reason signalv1.
 	if hostConn != nil && hostConn.deviceID != senderDeviceID {
 		h.sendSessionEnded(hostConn, sessionID, reason)
 	}
+}
+
+func (h *Hub) revokeTURN(username string) {
+	revoker, ok := h.turn.(turnRevoker)
+	if !ok || username == "" {
+		return
+	}
+	// Closing a WebSocket cancels its request; revocation must outlive it.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := revoker.Revoke(ctx, username); err != nil {
+			h.log.Warn("TURN credential revocation failed", "error", err)
+		}
+	}()
 }
 
 func (h *Hub) sendSessionEnded(conn *clientConn, sessionID string, reason signalv1.EndReason) {

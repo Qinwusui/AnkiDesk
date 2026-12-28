@@ -64,6 +64,7 @@ interface IosPeer {
     fun describe(offer: Boolean, result: (String?) -> Unit)
     fun applySdp(local: Boolean, offer: Boolean, sdp: String, result: (Boolean) -> Unit)
     fun candidate(sdp: String, mid: String, index: Int)
+    fun updateRelayServers(ice: List<IosIce>): Boolean
     fun latency(result: (Int) -> Unit)
     fun close()
 }
@@ -180,6 +181,9 @@ private class ApplePeer(media: IosMedia, ice: List<IosIce>, relay: Boolean, prox
     override suspend fun setRemoteDescription(type: SignalingSdpType, sdp: String) = apply(false, type, sdp)
     override fun addIceCandidate(candidate: String, sdpMid: String, sdpMLineIndex: Int) = peer.candidate(candidate, sdpMid, sdpMLineIndex)
     override fun attachScreenVideoTrack(fps: Int): LocalVideoTrackHandle? = null
+    override suspend fun updateRelayServers(servers: List<IceServerConfig>): Boolean =
+        peer.updateRelayServers(servers.map { IosIce(it.urls, it.username, it.credential) })
+
     override suspend fun roundTripTimeMillis(): Int? {
         val result = CompletableDeferred<Int>()
         peer.latency { result.complete(it) }

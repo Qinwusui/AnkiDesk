@@ -300,6 +300,9 @@ void FileSession::failure(bool retryIce) {
     if (!task)
         return;
     auto &a = *task;
+#ifndef AD_TEST_ORIGIN
+    retryIce = false; // Production files never consume desktop relay budget.
+#endif
     if (a.sender && !a.connected && retryIce && a.route < 3) {
         if (a.child)
             a.child->cancel();
@@ -323,6 +326,12 @@ void FileSession::failure(bool retryIce) {
 }
 void FileSession::request() {
     auto &a = *task;
+#ifndef AD_TEST_ORIGIN
+    if (a.route != 1 || ui.proxyActive()) {
+        finish("direct-only", false);
+        return;
+    }
+#endif
     auth::require(a.sid.empty() && a.sender);
     a.sid = a.queuedSid.empty() ? newId() : std::exchange(a.queuedSid, std::string{});
     a.deadline = Clock::now() + 12s;
@@ -337,6 +346,9 @@ void FileSession::request() {
 void FileSession::start(wire::View grant) {
     auto &a = *task;
     auth::require(!a.child && integer(grant, 4) == a.route);
+#ifndef AD_TEST_ORIGIN
+    auth::require(a.route == 1 && !ui.proxyActive());
+#endif
     auto peerIdField = std::string{};
     auto peerNameField = std::string{};
     {
@@ -425,8 +437,9 @@ void FileSession::start(wire::View grant) {
     }
     sodium_memzero(key, sizeof key);
     a.child = std::make_unique<Child>(executableDirectory(), ChildKind::transfer);
+    proxy::WipeWorkerJson wipeInit{init};
     std::string wire = init.dump();
-    a.child->send(wire);
+    a.child->send(std::move(wire));
     proxy::wipeString(wire);
     proxy::wipeJsonPassword(init);
     sodium_memzero(init["key"].get_ref<std::string &>().data(), 64);
@@ -521,8 +534,15 @@ void FileSession::command(const Json &msg) {
         if (msg.value("forceTls", false))
             task->route = 3;
 #endif
+#ifdef AD_TEST_ORIGIN
         if (ui.proxyActive())
             task->route = 3;
+#else
+        if (ui.proxyActive()) {
+            finish("direct-only", false);
+            return;
+        }
+#endif
         request();
         return;
     }
@@ -949,6 +969,12 @@ bool FileSession::signal(const wire::Field &envelope) {
         if (tag == 13) {
             auto peer = text(body, 2);
             auto route = integer(body, 3);
+#ifndef AD_TEST_ORIGIN
+            if (route != 1 || ui.proxyActive()) {
+                socket.send(wire::decline(sid));
+                return true;
+            }
+#endif
             bool isCross = false;
             std::string senderName;
             {

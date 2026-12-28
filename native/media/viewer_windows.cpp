@@ -126,6 +126,8 @@ struct Viewer : Channel {
             }
             if (pending()) {
                 auto message = readFrame();
+                if (relayDescription(message))
+                    continue;
                 auto f = wire::single(message, 2);
                 if (f.tag == 11)
                     pulseRead(f.bytes,

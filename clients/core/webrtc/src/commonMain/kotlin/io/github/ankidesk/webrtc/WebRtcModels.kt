@@ -66,6 +66,14 @@ interface AnkiPeerConnection {
 
     fun attachScreenVideoTrack(fps: Int = 30): LocalVideoTrackHandle?
 
+    /**
+     * Installs replacement TURN credentials and requests ICE restart for the next offer.
+     * The session owner must renegotiate SDP and verify the selected path; true only
+     * acknowledges native configuration, not replacement of an existing allocation.
+     * False requires rebuilding or stopping the relay connection.
+     */
+    suspend fun updateRelayServers(servers: List<IceServerConfig>): Boolean = false
+
     suspend fun roundTripTimeMillis(): Int? = null
 
     fun close()

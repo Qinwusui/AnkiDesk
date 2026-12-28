@@ -20,6 +20,8 @@ import io.github.ankidesk.domain.session.ConnectionPasswordKind
 import io.github.ankidesk.domain.session.ConnectionPasswordResult
 import io.github.ankidesk.domain.session.IceServerConfig
 import io.github.ankidesk.domain.session.PeerCapabilities
+import io.github.ankidesk.domain.session.RelayAction
+import io.github.ankidesk.domain.session.RelayUpdate
 import io.github.ankidesk.domain.session.RemoteInputCommand
 import io.github.ankidesk.domain.session.RemoteSessionPhase
 import io.github.ankidesk.domain.session.SignalingEndReason
@@ -58,6 +60,12 @@ internal class FakeSignalingBus(
     val authFailures = mutableListOf<Int>()
     val controllerConnected = MutableStateFlow(true)
     val controllerTerminalKick = MutableStateFlow<SignalingKickReason?>(null)
+    var canRequestRelay = false
+    var denyRelay = false
+    var relayGrantProvider: ((String) -> RelayUpdate)? = null
+    val preferRelayRequests = mutableListOf<Pair<String, Boolean>>()
+    val relayRequests = mutableListOf<Triple<Long, RelayAction, String>>()
+    private val relaySessions = mutableSetOf<String>()
     var connectRequests = 0
     var dropConnectRequests = false
     var controllerEndDelayMs = 0L
@@ -81,6 +89,19 @@ internal class FakeSignalingBus(
             override suspend fun requestConnectionWithAccountAuth(sessionId: String, targetDeviceId: String) {
                 if (secureAccountAuth) accountRequests += sessionId
                 sendConnectRequest(sessionId, targetDeviceId)
+            }
+
+            override suspend fun requestConnectionWithAccountAuth(sessionId: String, targetDeviceId: String, preferRelay: Boolean) {
+                preferRelayRequests += sessionId to preferRelay
+                if (preferRelay) relaySessions += sessionId
+                if (preferRelay && denyRelay) {
+                    connectRequests++
+                    ctrlEvents.emit(SignalingEvent.SessionEnded(sessionId, SignalingEndReason.RelayDenied))
+                } else requestConnectionWithAccountAuth(sessionId, targetDeviceId)
+            }
+
+            override suspend fun sendRelayRequest(sessionId: String, sequence: Long, action: RelayAction, grantId: String) {
+                relayRequests += Triple(sequence, action, grantId)
             }
 
             override suspend fun sendConnectResponse(sessionId: String, accepted: Boolean, rejectReason: SignalingRejectReason) = Unit
@@ -126,8 +147,10 @@ internal class FakeSignalingBus(
 
             private suspend fun emitReady(sessionId: String, credential: AccountSessionCredential? = null) {
                 val ice = listOf(IceServerConfig(listOf("turn:127.0.0.1:5349"), "u", "p"))
-                ctrlEvents.emit(SignalingEvent.SessionReady(sessionId, ice, credential))
-                hostEvents.emit(SignalingEvent.SessionReady(sessionId, ice, credential))
+                val grant = if (sessionId in relaySessions) relayGrantProvider?.invoke(sessionId) else null
+                val servers = if (canRequestRelay && grant == null) listOf(IceServerConfig(listOf("stun:127.0.0.1"), "", "")) else ice
+                ctrlEvents.emit(SignalingEvent.SessionReady(sessionId, servers, credential, canRequestRelay = canRequestRelay, relayGrant = grant))
+                hostEvents.emit(SignalingEvent.SessionReady(sessionId, servers, credential, relayGrant = grant))
             }
 
             override suspend fun sendConnectResponse(sessionId: String, accepted: Boolean, rejectReason: SignalingRejectReason) {
@@ -187,18 +210,20 @@ internal class FakeWebRtcPair(
     val hostChannels = mutableMapOf<String, FakeChannel>()
     val ctrlChannels = mutableMapOf<String, FakeChannel>()
     var hostAttachedVideo = false
+    val createdPeers = mutableListOf<Pair<Boolean, Boolean>>()
 
     fun engine(isHost: Boolean): WebRtcEngine =
         object : WebRtcEngine {
             override fun createPeerConnection(iceServers: List<IceServerConfig>, forceRelay: Boolean): AnkiPeerConnection =
-                FakePeerConnection(this@FakeWebRtcPair, isHost).also {
+                FakePeerConnection(this@FakeWebRtcPair, isHost, forceRelay).also {
+                    createdPeers += isHost to forceRelay
                     peers[it.peerId] = it
                     if (isHost) hostPc = it else ctrlPc = it
                 }
         }
 }
 
-internal class FakePeerConnection(private val pair: FakeWebRtcPair, private val isHost: Boolean) : AnkiPeerConnection {
+internal class FakePeerConnection(private val pair: FakeWebRtcPair, private val isHost: Boolean, private val forceRelay: Boolean = false) : AnkiPeerConnection {
     private val evFlow = MutableSharedFlow<PeerEvent>(extraBufferCapacity = 64)
     private var localSdp: String? = null
     private var remoteSdp: String? = null
@@ -258,8 +283,14 @@ internal class FakePeerConnection(private val pair: FakeWebRtcPair, private val 
                     },
                 ),
             )
-            evFlow.tryEmit(PeerEvent.ConnectionStatus(PeerConnectionStatus.Connected, usingRelay = false, negotiatedCodec = "H264"))
+            evFlow.tryEmit(PeerEvent.ConnectionStatus(PeerConnectionStatus.Connected, usingRelay = forceRelay, negotiatedCodec = "H264"))
         }
+    }
+
+    var rotations = 0
+    override suspend fun updateRelayServers(servers: List<IceServerConfig>): Boolean {
+        rotations++
+        return forceRelay
     }
 
     override fun addIceCandidate(candidate: String, sdpMid: String, sdpMLineIndex: Int) = Unit

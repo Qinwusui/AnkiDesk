@@ -110,31 +110,28 @@ class FileTransport(
         onRoute: (TransferRoute) -> Unit,
         use: suspend (FileWire) -> Unit,
     ) {
-        val routes = if (proxyActive()) listOf(TransferRoute.Tls) else TransferRoute.entries
-        for (route in routes) {
-            onRoute(route)
-            val sid = randomUuidV4()
-            var authenticated = false
-            try {
-                open(sid, peerId, connectCode, route, true) {
-                    authenticated = true
-                    use(it)
-                }
-                return
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (authenticated || e is FileAuthenticationFailure) throw e
-                if (!connected) throw TransferInterrupted()
-                if (e is SessionEndedException || route == TransferRoute.Tls) throw TransferInterrupted(e.message.orEmpty())
-                // Let the other endpoint release the previous ICE attempt before reserving another lease.
-                delay(400)
+        if (proxyActive()) throw TransferInterrupted("File transfer requires a direct connection; disable the proxy first")
+        onRoute(TransferRoute.Direct)
+        var authenticated = false
+        try {
+            open(randomUuidV4(), peerId, connectCode, TransferRoute.Direct, true) {
+                authenticated = true
+                use(it)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (authenticated || e is FileAuthenticationFailure) throw e
+            throw TransferInterrupted(e.message ?: "Direct file connection unavailable")
         }
     }
 
     suspend fun receive(invite: SignalingEvent.IncomingConnect, use: suspend (FileWire) -> Unit) {
-        val route = TransferRoute.entries.single { it.code == invite.transferRoute }
+        if (invite.transferRoute != TransferRoute.Direct.code || proxyActive()) {
+            signaling.sendConnectResponse(invite.sessionId, false, SignalingRejectReason.Declined)
+            throw TransferInterrupted("File transfer is direct-only and unavailable through a proxy")
+        }
+        val route = TransferRoute.Direct
         open(invite.sessionId, invite.controllerDeviceId, "", route, false, use)
     }
 
@@ -146,6 +143,7 @@ class FileTransport(
         sender: Boolean,
         use: suspend (FileWire) -> Unit,
     ) {
+        check(route == TransferRoute.Direct && !proxyActive()) { "File transfer requires a direct connection" }
         val local = requireNotNull(localId())
         require(connectCode.isNotBlank() || (peerId != local && peerId.isNotBlank()))
         if (!connected) throw TransferInterrupted()
@@ -200,6 +198,7 @@ class FileTransport(
                     require(resolvedPeer != local && resolvedPeer.isNotBlank())
                     val secret = grant.accountCredential?.bytes ?: throw FileAuthenticationFailure("WSS account proof required")
                     try {
+                        if (proxyActive() || grant.relayGrant != null) throw TransferInterrupted("File transfer cannot use a relay or bypass a proxy")
                         if (grant.transferRoute != route.code) throw FileAuthenticationFailure("Wrong file route")
                         val servers = route.servers(grant.iceServers)
                         if (route != TransferRoute.Direct && servers.isEmpty()) throw TransferInterrupted("Relay unavailable")
@@ -238,10 +237,20 @@ class FileTransport(
     ) = coroutineScope {
         val opened = CompletableDeferred<AnkiDataChannel>()
         val receiver = launch { receiveDescriptions(signals, pc, sender, sid) }
+        val proxyWatch = launch {
+            while (true) {
+                if (proxyActive()) {
+                    pc.close()
+                    throw TransferInterrupted("File transfer stopped because a proxy is active")
+                }
+                delay(100)
+            }
+        }
         val observer =
             launch(start = CoroutineStart.UNDISPATCHED) {
                 var disconnected: Job? = null
                 pc.events.collect { event ->
+                    if (proxyActive()) throw TransferInterrupted("File transfer stopped because a proxy is active")
                     when (event) {
                         is PeerEvent.DataChannelOpened -> {
                             if (event.channel.label != FILE_CHANNEL || !opened.complete(event.channel)) throw TransferInterrupted()
@@ -261,6 +270,7 @@ class FileTransport(
                         }
 
                         is PeerEvent.ConnectionStatus -> {
+                            if (event.usingRelay) throw TransferInterrupted("File transfer cannot use a relay")
                             when (event.status) {
                                 PeerConnectionStatus.Failed, PeerConnectionStatus.Closed -> {
                                     throw TransferInterrupted()
@@ -311,6 +321,7 @@ class FileTransport(
         } finally {
             observer.cancel()
             receiver.cancel()
+            proxyWatch.cancel()
         }
     }
 

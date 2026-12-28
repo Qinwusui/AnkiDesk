@@ -48,14 +48,14 @@ class ProxySupportTest {
         assertEquals("proxy.example.com", socks5h.host)
         assertEquals(1081, socks5h.port)
 
-        val bare = ProxyUriParser.parse("192.168.1.2:7890", fallbackMode = ProxyMode.Http)
+        val bare = ProxyUriParser.parse("192.0.2.1:7890", fallbackMode = ProxyMode.Http)
         assertNotNull(bare)
         assertEquals(ProxyMode.Http, bare.mode)
         assertEquals(7890, bare.port)
 
         assertNull(ProxyUriParser.parse("ftp://127.0.0.1:21"))
         assertNull(ProxyUriParser.parse("http://127.0.0.1:0"))
-        assertNull(ProxyUriParser.parse("http://bad host:8080"))
+        assertNull(ProxyUriParser.parse("http://bad.invalid host:8080"))
         assertNull(ProxyUriParser.parse("http://user:bad\r\npass@127.0.0.1:8080"))
     }
 

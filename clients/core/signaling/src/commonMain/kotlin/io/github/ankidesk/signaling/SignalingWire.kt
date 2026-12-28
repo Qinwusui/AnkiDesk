@@ -8,6 +8,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import io.github.ankidesk.domain.session.AccountSessionCredential
 import io.github.ankidesk.domain.session.IceServerConfig
+import io.github.ankidesk.domain.session.RelayState
+import io.github.ankidesk.domain.session.RelayUpdate
 import io.github.ankidesk.domain.session.SignalingEndReason
 import io.github.ankidesk.domain.session.SignalingEvent
 import io.github.ankidesk.domain.session.SignalingKickReason
@@ -79,8 +81,14 @@ internal suspend fun dispatchServerMessage(
                     peerDeviceId = ready.peer_device_id,
                     peerDeviceName = ready.peer_device_name,
                     peerPlatform = ready.peer_platform,
+                    canRequestRelay = secure && ready.can_request_relay,
+                    relayGrant = ready.relay_grant?.takeIf { secure }?.toDomain(),
                 ),
             )
+        }
+
+        msg.relay_update != null && secure -> {
+            eventsFlow.emit(msg.relay_update!!.toDomain())
         }
 
         msg.sdp != null -> {
@@ -135,6 +143,7 @@ internal fun EndReason.toDomain(): SignalingEndReason =
         EndReason.END_REASON_NOT_AUTHORIZED -> SignalingEndReason.NotAuthorized
         EndReason.END_REASON_HOST_BUSY -> SignalingEndReason.HostBusy
         EndReason.END_REASON_CODE_DISABLED -> SignalingEndReason.CodeDisabled
+        EndReason.END_REASON_RELAY_DENIED -> SignalingEndReason.RelayDenied
         EndReason.END_REASON_UNSPECIFIED -> SignalingEndReason.Unspecified
     }
 
@@ -145,3 +154,20 @@ internal fun KickReason.toDomain(): SignalingKickReason =
         KickReason.KICK_REASON_TOKEN_EXPIRED -> SignalingKickReason.TokenExpired
         KickReason.KICK_REASON_UNSPECIFIED -> SignalingKickReason.Unspecified
     }
+
+internal fun io.github.ankidesk.proto.signal.v1.RelayUpdate.toDomain(): RelayUpdate =
+    RelayUpdate(
+        sessionId = session_id,
+        sequence = sequence,
+        grantId = grant_id,
+        state = when (state) {
+            io.github.ankidesk.proto.signal.v1.RelayState.RELAY_STATE_GRANTED -> RelayState.Granted
+            io.github.ankidesk.proto.signal.v1.RelayState.RELAY_STATE_DENIED -> RelayState.Denied
+            io.github.ankidesk.proto.signal.v1.RelayState.RELAY_STATE_STOP -> RelayState.Stop
+            else -> RelayState.Unspecified
+        },
+        expiresUnixMs = expires_unix_ms,
+        validForMs = valid_for_ms,
+        iceServers = ice_servers.map { IceServerConfig(it.urls, it.username, it.credential) },
+        maxTotalVideoBps = max_total_video_bps,
+    )

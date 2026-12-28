@@ -145,7 +145,7 @@ static Handle connectSocket(const Endpoint &ep, const std::string &url,
     Handle curl = open_url(ep, url, allowProxyFallback, used);
     auto c = curl.get();
     headers.reset(curl_slist_append(nullptr, "X-AnkiDesk-Transfer-Slots: 5"));
-    if (!headers)
+    if (!headers || !curl_slist_append(headers.get(), "X-AnkiDesk-Cloudflare-TLS: 1"))
         throw Failure("unable to allocate signaling headers");
     set(c, CURLOPT_HTTPHEADER, headers.get());
     set(c, CURLOPT_CONNECT_ONLY, 2L);

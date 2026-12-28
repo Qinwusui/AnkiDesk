@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 import io.github.ankidesk.domain.session.ConnectionPasswordKind
+import io.github.ankidesk.domain.session.RelayStatus
 import io.github.ankidesk.domain.session.RemoteSessionPhase
 import io.github.ankidesk.domain.session.RemoteSessionState
 import io.github.ankidesk.domain.session.RemoteSystemAction
@@ -131,6 +132,12 @@ internal fun SessionStatusCard(
 
 private fun statusLabel(remote: RemoteSessionState, strings: SessionStrings): String =
     when {
+        remote.relayStatus == RelayStatus.Denied ->
+            if (strings.isZh) "中继暂不可用，请稍后重试或尝试直连。" else "Relay unavailable. Try again later or connect directly."
+        remote.relayStatus == RelayStatus.Stopped ->
+            if (strings.isZh) "中继授权已结束，可重试直连。" else "Relay authorization ended. You can retry a direct connection."
+        remote.relayStatus == RelayStatus.Requested && remote.phase != RemoteSessionPhase.Failed ->
+            if (strings.isZh) "正在申请中继连接…" else "Requesting relay access…"
         remote.phase == RemoteSessionPhase.Reconnecting -> strings.reconnecting
         remote.hostBusy -> strings.hostBusy
         remote.codeDisabled -> strings.codeDisabled
@@ -315,6 +322,11 @@ private fun SessionActions(
 private fun ToolbarStatus(state: SessionUiState, strings: SessionStrings, modifier: Modifier, toggleLatency: () -> Unit) {
     val status =
         listOf(
+            if (state.remote.usingRelay) {
+                if (strings.isZh) "中继" else "Relay"
+            } else {
+                if (strings.isZh) "直连" else "Direct"
+            },
             state.remote.peerDeviceName,
             state.remote.negotiatedCodec,
         ).filter { it.isNotBlank() }.joinToString(" · ")

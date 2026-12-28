@@ -17,6 +17,7 @@ import io.github.ankidesk.crypto.CpaceExchange
 import io.github.ankidesk.crypto.CpaceRole
 import io.github.ankidesk.crypto.InvalidPeerShareException
 import io.github.ankidesk.domain.session.HostAgentStatus
+import io.github.ankidesk.domain.session.RelayStatus
 import io.github.ankidesk.domain.session.RemoteInputCommand
 import io.github.ankidesk.domain.session.SignalingEvent
 import io.github.ankidesk.domain.session.SignalingRejectReason
@@ -83,6 +84,8 @@ internal class HostSessionCoordinator(
     val exchange = MutableStateFlow<SessionExchange?>(null)
 
     private var activeSessionId: String? = null
+    private var activeUsingRelay = false
+    private var activeRelayStatus = RelayStatus.Direct
     private var activePc: AnkiPeerConnection? = null
     private var activeJob: Job? = null
 
@@ -230,7 +233,15 @@ internal class HostSessionCoordinator(
     private fun hostInputReady(): Boolean = hostAdapter.isScreenCaptureReady() && hostAdapter.isInputReady()
 
     private fun refreshReadinessNow() {
-        hostStatusFlow.value = snapshotHostStatus(hostingEnabled, access, hostAdapter, activeSessionId)
+        hostStatusFlow.value = snapshotHostStatus(hostingEnabled, access, hostAdapter, activeSessionId).copy(
+            usingRelay = activeUsingRelay, relayStatus = activeRelayStatus,
+            statusDetail = when (activeRelayStatus) {
+                RelayStatus.Active -> "Relay active"
+                RelayStatus.Stopped -> "Relay authorization expired or stopped"
+                RelayStatus.Denied -> "Relay access denied by server policy or budget"
+                else -> ""
+            },
+        )
     }
 
     suspend fun disconnectActiveGuest() {
@@ -280,12 +291,32 @@ internal class HostSessionCoordinator(
     @Suppress("TooGenericExceptionCaught")
     private suspend fun runSession(sessionId: String, controllerId: String) {
         val state = HostPeerSessionState(sessionId, controllerId)
+        var lease: RelayLease? = null
         var peer: AnkiPeerConnection? = null
         try {
             coroutineScope {
                 val ready = awaitSessionReady(signaling, sessionId)
                 state.accountSecret = ready.accountCredential?.bytes
-                val pc = webrtc.createPeerConnection(ready.iceServers, forceRelay = proxyActive()).also { peer = it }
+                val servers = ready.relayGrant?.let { grant ->
+                    RelayLease(sessionId, grant, { peer?.close() }).also { lease = it }.start()
+                } ?: ready.iceServers
+                state.usingRelay = lease != null || proxyActive()
+                state.relay = lease
+                if (state.usingRelay && !hasTurn(servers)) throw RelayStoppedException("Relay unavailable; proxy requires a relay path")
+                val pc = webrtc.createPeerConnection(servers, forceRelay = state.usingRelay).also { peer = it }
+                lease?.let { grant ->
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        grant.monitor(signaling, pc, controller = false) {
+                            check(state.authenticated) { "Relay rotation requires an authenticated control channel" }
+                            val offer = pc.createOffer()
+                            pc.setLocalDescription(SignalingSdpType.Offer, offer)
+                            val message = ControlMessage(
+                                in_band_sdp = InBandSdp(type = InBandSdpType.IN_BAND_SDP_TYPE_OFFER, sdp = offer),
+                            )
+                            check(state.controlChannel?.send(ControlMessage.ADAPTER.encode(message)) == true)
+                        }
+                    }
+                }
                 val peerJob = launch(start = CoroutineStart.UNDISPATCHED) { collectPeerEvents(pc, state, this) }
                 val signalJob =
                     launch(start = CoroutineStart.UNDISPATCHED) {
@@ -294,6 +325,9 @@ internal class HostSessionCoordinator(
                 val assigned =
                     lifecycle.call {
                         if (activeSessionId == sessionId) {
+                            activeUsingRelay = state.usingRelay
+                            activeRelayStatus = if (state.usingRelay) RelayStatus.Active else RelayStatus.Direct
+                            refreshReadinessNow()
                             activePc = pc
                             true
                         } else {
@@ -310,10 +344,18 @@ internal class HostSessionCoordinator(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            cleanupOwned(sessionId)
+        } catch (e: Exception) {
+            lifecycle.submit {
+                if (activeSessionId == sessionId) {
+                    if (e is RelayStoppedException) activeRelayStatus = RelayStatus.Stopped
+                    if (e is SessionEndedException && e.reason == io.github.ankidesk.domain.session.SignalingEndReason.RelayDenied) activeRelayStatus = RelayStatus.Denied
+                    cleanupNow(sessionId)
+                    sendHostEnd(sessionId)
+                }
+            }
         } finally {
             peer?.close()
+            lease?.release(signaling)
         }
     }
 
@@ -328,7 +370,8 @@ internal class HostSessionCoordinator(
                     if (pe.channel.label == SESSION_EXCHANGE_CHANNEL && clipboardEnabled) {
                         if (state.authenticated && !state.exchangeAttached) {
                             state.exchangeAttached = true
-                            sessionScope.launch { serveSessionExchange(pe.channel, exchange, initialAutoSync = clipboardAutoSync()) }
+                            sessionScope.launch { serveSessionExchange(pe.channel, exchange, initialAutoSync = clipboardAutoSync(),
+                                pngAllowed = { state.directConfirmed && !state.usingRelay && !proxyActive() }) }
                         } else {
                             pe.channel.close()
                         }
@@ -356,6 +399,21 @@ internal class HostSessionCoordinator(
                 }
 
                 is PeerEvent.ConnectionStatus -> {
+                    state.relay?.noteConnection(pe.status, pe.usingRelay)
+                    if (pe.status == PeerConnectionStatus.Connected) {
+                        if (state.usingRelay && !pe.usingRelay) throw RelayStoppedException("Relay-only session selected a direct path")
+                        state.directConfirmed = !pe.usingRelay
+                    }
+                    if (pe.usingRelay) {
+                        state.usingRelay = true
+                        lifecycle.submit {
+                            if (activeSessionId == state.sessionId) {
+                                activeUsingRelay = true
+                                activeRelayStatus = RelayStatus.Active
+                                refreshReadinessNow()
+                            }
+                        }
+                    }
                     if (pe.status == PeerConnectionStatus.Failed || pe.status == PeerConnectionStatus.Closed) cleanupOwned(state.sessionId)
                 }
 
@@ -436,6 +494,12 @@ internal class HostSessionCoordinator(
         )
         if (caps.displayWidth > 0 && caps.displayHeight > 0) {
             ch.send(ControlMessage.ADAPTER.encode(ControlMessage(display_info = DisplayInfo(caps.displayWidth, caps.displayHeight))))
+        }
+        state.relay?.let { lease ->
+            lease.ensureValid()
+            // Relay-only native peers cap all outbound video encodings at an aggregate 5 Mbps.
+            // Reject a different server limit rather than silently exceed it.
+            if (lease.maxTotalVideoBps != 5_000_000) throw RelayStoppedException("Unsupported relay video limit")
         }
         checkNotNull(pc.attachScreenVideoTrack(VIDEO_FPS)) { "Screen capture unavailable" }
         val mediaOffer = pc.createOffer()
@@ -520,6 +584,8 @@ internal class HostSessionCoordinator(
         activeJob?.cancel()
         activeJob = null
         activeSessionId = null
+        activeUsingRelay = false
+        if (activeRelayStatus == RelayStatus.Active) activeRelayStatus = RelayStatus.Direct
         access.onSessionClosed(expectedSession)
         try {
             hostAdapter.awaitInputRelease()
@@ -725,6 +791,11 @@ private fun passwordRequiredMessage() =
     ControlMessage(auth_result = AuthResult(accepted = false, reject_code = AuthRejectCode.AUTH_REJECT_CODE_PASSWORD_REQUIRED))
 
 private class HostPeerSessionState(val sessionId: String, val controllerId: String) {
+    @kotlin.concurrent.Volatile
+    var usingRelay = false
+    @kotlin.concurrent.Volatile
+    var directConfirmed = false
+    var relay: RelayLease? = null
     @kotlin.concurrent.Volatile
     var authenticated: Boolean = false
     var accountSecret: ByteArray? = null

@@ -10,12 +10,13 @@ private func buildProxyConfiguration(mode: String, host: String, port: Int, user
         return nil
     }
     let endpoint = NWEndpoint.hostPort(host: .init(host), port: nwPort)
-    let proxy: ProxyConfiguration
+    var proxy: ProxyConfiguration
     if mode == "socks5" {
         proxy = ProxyConfiguration(socksv5Proxy: endpoint)
     } else {
         proxy = ProxyConfiguration(httpCONNECTProxy: endpoint)
     }
+    proxy.allowFailover = false
     if !username.isEmpty || !password.isEmpty {
         proxy.applyCredential(username: username, password: password)
     }
@@ -27,7 +28,9 @@ private func parseTurnTlsOrigin(_ url: String) -> (String, UInt16)? {
     let inner = url.dropFirst("turns:".count).dropLast("?transport=tcp".count)
     guard let colon = inner.lastIndex(of: ":") else { return nil }
     let host = String(inner[..<colon])
-    guard !host.isEmpty, let port = UInt16(inner[inner.index(after: colon)...]), port > 0 else { return nil }
+    guard !host.isEmpty, host.utf8.count <= 253,
+          host.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
+          let port = UInt16(inner[inner.index(after: colon)...]), port > 0 else { return nil }
     return (host, port)
 }
 
@@ -45,6 +48,8 @@ final class TurnTlsBridge {
     private let directOnly: Bool
 
     init?(host: String, port: UInt16, mode: String, proxyHost: String, proxyPort: Int, username: String, password: String) {
+        guard ["direct", "system", "http", "socks5"].contains(mode),
+              !["http", "socks5"].contains(mode) || buildProxyConfiguration(mode: mode, host: proxyHost, port: proxyPort, username: username, password: password) != nil else { return nil }
         self.targetHost = host
         self.targetPort = port
         self.directOnly = mode == "direct"
@@ -274,7 +279,9 @@ final class AppleMedia: NSObject, IosMedia {
         timeoutMs: Int32,
         completion: @escaping (KotlinBoolean, KotlinLong, String?) -> Void
     ) {
-        guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)), port >= 1 && port <= 65535 else {
+        guard ["direct", "system", "http", "socks5"].contains(mode),
+              !["http", "socks5"].contains(mode) || buildProxyConfiguration(mode: mode, host: proxyHost, port: Int(proxyPort), username: username, password: password) != nil,
+              let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)), port >= 1 && port <= 65535 else {
             completion(KotlinBoolean(bool: false), KotlinLong(value: 0), "invalid-proxy")
             return
         }
@@ -335,31 +342,50 @@ final class AppleMedia: NSObject, IosMedia {
         proxyPass: String,
         events: IosPeerEvents
     ) -> IosPeer? {
+        guard ["direct", "system", "http", "socks5"].contains(proxyMode) else { return nil }
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.bundlePolicy = .maxBundle
-        var bridge: TurnTlsBridge?
-        let useProxyBridge = proxyMode != "direct"
-        if useProxyBridge,
-           let candidate = ice.compactMap({ srv in srv.urls.first(where: { $0.hasPrefix("turns:") }).map { (srv, $0) } }).first,
-           let origin = parseTurnTlsOrigin(candidate.1),
-           let created = TurnTlsBridge(
-               host: origin.0,
-               port: origin.1,
-               mode: proxyMode,
-               proxyHost: proxyHost,
-               proxyPort: Int(proxyPort),
-               username: proxyUser,
-               password: proxyPass
-           ) {
-            bridge = created
-            config.iceTransportPolicy = .relay
-            config.iceServers = [RTCIceServer(urlStrings: ["turn:127.0.0.1:\(created.localPort)?transport=tcp"], username: candidate.0.user, credential: candidate.0.credential)]
-        } else {
-            config.iceTransportPolicy = relay ? .relay : .all
-            config.iceServers = ice.map { RTCIceServer(urlStrings: $0.urls, username: $0.user, credential: $0.credential) }
+        let hasTurn: ([IosIce]) -> Bool = { servers in
+            servers.contains { $0.urls.contains { $0.lowercased().hasPrefix("turn:") || $0.lowercased().hasPrefix("turns:") } }
         }
-        guard let peer = Peer(factory: Self.factory, config: config, events: events, bridge: bridge) else {
+        let needsBridge: ([IosIce]) -> Bool = { servers in
+            (proxyMode != "direct" && hasTurn(servers)) ||
+                (relay && servers.count == 1 && servers[0].urls.count == 1 && servers[0].urls[0].hasPrefix("turns:"))
+        }
+        // Manual proxy sessions require a granted TLS relay. Failure must not
+        // send public TURN URLs or direct candidates through native WebRTC.
+        if ["http", "socks5"].contains(proxyMode) && !hasTurn(ice) { return nil }
+        let candidate = ice.compactMap { srv in
+            srv.urls.first(where: { parseTurnTlsOrigin($0) != nil }).map { (srv, $0) }
+        }.first
+        var bridge: TurnTlsBridge?
+        let origin = candidate.flatMap { parseTurnTlsOrigin($0.1) }
+        if needsBridge(ice) {
+            guard let origin, let created = TurnTlsBridge(
+                host: origin.0, port: origin.1, mode: proxyMode,
+                proxyHost: proxyHost, proxyPort: Int(proxyPort), username: proxyUser, password: proxyPass
+            ) else { return nil }
+            bridge = created
+        }
+        let activeBridge = bridge
+        let convert: ([IosIce]) -> [RTCIceServer]? = { servers in
+            guard needsBridge(servers) == (activeBridge != nil) else { return nil }
+            if let activeBridge {
+                guard let origin, let server = servers.first(where: { srv in
+                    srv.urls.contains { url in
+                        guard let updated = parseTurnTlsOrigin(url) else { return false }
+                        return updated.0 == origin.0 && updated.1 == origin.1
+                    }
+                }) else { return nil }
+                return [RTCIceServer(urlStrings: ["turn:127.0.0.1:\(activeBridge.localPort)?transport=tcp"], username: server.user, credential: server.credential)]
+            }
+            return servers.map { RTCIceServer(urlStrings: $0.urls, username: $0.user, credential: $0.credential) }
+        }
+        guard let servers = convert(ice) else { bridge?.close(); return nil }
+        config.iceTransportPolicy = relay || bridge != nil ? .relay : .all
+        config.iceServers = servers
+        guard let peer = Peer(factory: Self.factory, config: config, events: events, bridge: bridge, convertIce: convert) else {
             bridge?.close()
             return nil
         }
@@ -404,13 +430,20 @@ final class Peer: NSObject, IosPeer, RTCPeerConnectionDelegate {
     private var closed = false
     private let relay: Bool
     private let bridge: TurnTlsBridge?
+    private let convertIce: (([IosIce]) -> [RTCIceServer]?)?
+    private var selectedRelay: Bool
+    private var selectedPairIds = Set<String>()
+    private var rotationBaseline: Set<String>?
 
-    init?(factory: RTCPeerConnectionFactory, config: RTCConfiguration, events: IosPeerEvents, bridge: TurnTlsBridge? = nil) {
+    init?(factory: RTCPeerConnectionFactory, config: RTCConfiguration, events: IosPeerEvents, bridge: TurnTlsBridge? = nil,
+          convertIce: (([IosIce]) -> [RTCIceServer]?)? = nil) {
         guard let connection = factory.peerConnection(with: config, constraints: constraints, delegate: nil) else { return nil }
         pc = connection
         self.events = events
         self.bridge = bridge
         relay = config.iceTransportPolicy == .relay
+        selectedRelay = relay
+        self.convertIce = convertIce
         super.init()
         pc.delegate = self
     }
@@ -422,12 +455,19 @@ final class Peer: NSObject, IosPeer, RTCPeerConnectionDelegate {
     }
 
     func applySdp(local: Bool, offer: Bool, sdp: String, result: @escaping (KotlinBoolean) -> Void) {
+        guard applyRelayVideoLimit() else {
+            close()
+            result(KotlinBoolean(bool: false))
+            return
+        }
         let description = RTCSessionDescription(type: offer ? .offer : .answer, sdp: sdp)
         let done: (Error?) -> Void = { [weak self] error in
             if error == nil && !local {
                 self?.pc.transceivers.forEach { self?.attach($0) }
             }
-            result(KotlinBoolean(bool: error == nil))
+            let limited = self?.applyRelayVideoLimit() ?? false
+            if !limited { self?.close() }
+            result(KotlinBoolean(bool: error == nil && limited))
         }
         if local { pc.setLocalDescription(description, completionHandler: done) }
         else { pc.setRemoteDescription(description, completionHandler: done) }
@@ -437,20 +477,75 @@ final class Peer: NSObject, IosPeer, RTCPeerConnectionDelegate {
         pc.add(RTCIceCandidate(sdp: sdp, sdpMLineIndex: index, sdpMid: mid)) { _ in }
     }
 
+    func updateRelayServers(ice: [IosIce]) -> Bool {
+        lock.withLock {
+            guard !closed, relay, rotationBaseline == nil, !selectedPairIds.isEmpty,
+                  ice.contains(where: { $0.urls.contains { $0.lowercased().hasPrefix("turn:") || $0.lowercased().hasPrefix("turns:") } }),
+                  let servers = convertIce?(ice), applyRelayVideoLimit() else { return false }
+            let config = pc.configuration
+            config.iceServers = servers
+            guard pc.setConfiguration(config) else { return false }
+            rotationBaseline = selectedPairIds
+            pc.restartIce()
+            return true
+        }
+    }
+
+    private func applyRelayVideoLimit() -> Bool {
+        guard relay else { return true }
+        let senders = pc.senders.filter { $0.track?.kind == "video" }
+        let counts = senders.map { $0.parameters.encodings.count }
+        guard !counts.isEmpty else { return true }
+        let total = counts.reduce(0, +)
+        guard counts.allSatisfy({ $0 > 0 }), total <= 5_000_000 else { return false }
+        let limit = 5_000_000 / total
+        for sender in senders {
+            let params = sender.parameters
+            for encoding in params.encodings {
+                encoding.minBitrateBps = nil
+                encoding.maxBitrateBps = NSNumber(value: limit)
+            }
+            sender.parameters = params
+            // The ObjC setter returns void. Read back and fail if rejected.
+            let applied = sender.parameters.encodings
+            guard applied.count == params.encodings.count,
+                  applied.allSatisfy({ $0.maxBitrateBps?.intValue == limit }) else { return false }
+        }
+        return true
+    }
+
     func latency(result: @escaping (KotlinInt) -> Void) {
         pc.statistics { [weak self] report in
             let stats = report.statistics
-            let transport = stats.values.first { $0.type == "transport" && $0.values["selectedCandidatePairId"] != nil }
-            let pair = (transport?.values["selectedCandidatePairId"] as? String).flatMap { stats[$0] }
-            let seconds = (pair?.values["currentRoundTripTime"] as? NSNumber)?.doubleValue ?? -1
-            if let self, let pair {
-                let relayed = ["localCandidateId", "remoteCandidateId"].contains { key in
-                    guard let id = pair.values[key] as? String else { return false }
-                    return stats[id]?.values["candidateType"] as? String == "relay"
+            let pairIds = Set(stats.values.filter { $0.type == "transport" }.compactMap {
+                $0.values["selectedCandidatePairId"] as? String
+            })
+            let pairs = pairIds.compactMap { stats[$0] }
+            let seconds = pairs.compactMap { ($0.values["currentRoundTripTime"] as? NSNumber)?.doubleValue }.first ?? -1
+            if let self, !self.lock.withLock({ self.closed }), self.pc.connectionState == .connected, !pairs.isEmpty {
+                let types = pairs.flatMap { pair in
+                    ["localCandidateId", "remoteCandidateId"].map { key -> String? in
+                        guard let id = pair.values[key] as? String else { return nil }
+                        return stats[id]?.values["candidateType"] as? String
+                    }
                 }
+                let relayed = types.contains("relay") ||
+                    (types.contains(where: { $0 == nil }) && self.lock.withLock { self.selectedRelay })
                 let stream = stats.values.first { $0.type == "inbound-rtp" && $0.values["kind"] as? String == "video" }
                 let codec = (stream?.values["codecId"] as? String).flatMap { stats[$0]?.values["mimeType"] as? String }
-                self.events?.state(name: "Connected", relay: relayed, codec: codec?.components(separatedBy: "/").last ?? "")
+                let reportRoute = self.lock.withLock { () -> Bool in
+                    self.selectedPairIds = pairIds
+                    if let baseline = self.rotationBaseline {
+                        // Never acknowledge rotation from the previous allocation's stats.
+                        guard pairIds.isDisjoint(with: baseline), !types.contains(where: { $0 == nil }) else { return false }
+                        self.rotationBaseline = nil
+                    }
+                    self.selectedRelay = relayed
+                    return !self.closed
+                }
+                if reportRoute {
+                    self.events?.state(name: "Connected", relay: relayed, codec: codec?.components(separatedBy: "/").last ?? "")
+                }
             }
             result(KotlinInt(int: (0...3600).contains(seconds) ? Int32((seconds * 1000).rounded()) : -1))
         }
@@ -509,7 +604,10 @@ final class Peer: NSObject, IosPeer, RTCPeerConnectionDelegate {
         case .closed: name = "Closed"
         @unknown default: return
         }
-        events?.state(name: name, relay: relay, codec: "")
+        if newState != .connected || lock.withLock({ rotationBaseline == nil }) {
+            events?.state(name: name, relay: lock.withLock { selectedRelay }, codec: "")
+        }
+        if newState == .connected { latency { _ in } }
     }
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         events?.ice(sdp: candidate.sdp, mid: candidate.sdpMid ?? "", index: candidate.sdpMLineIndex)

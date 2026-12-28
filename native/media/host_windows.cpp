@@ -168,6 +168,7 @@ struct Host : Channel {
         require(alive() && share.pump());
         const unsigned sourceWidth = share.width, sourceHeight = share.height;
         ctl::AdaptiveVideo adaptive(profile, sourceWidth, sourceHeight);
+        adaptive.limitKbps(ctl::relayVideoKbps(init.value("budgetRelay", false)));
         ctl::QualitySample localLoad;
         auto target = adaptive.target();
         auto [initialWidth, initialHeight] = adaptive.extent(sourceWidth, sourceHeight);
@@ -236,6 +237,8 @@ struct Host : Channel {
             require(active || Clock::now() - origin < 20s);
             if (pending()) {
                 auto message = readFrame();
+                if (relayDescription(message))
+                    continue;
                 auto packet = ad::wire::single(message, 2);
                 if (packet.tag == 11) {
                     pulseRead(packet.bytes, [] {});

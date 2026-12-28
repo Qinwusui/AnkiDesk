@@ -1,5 +1,6 @@
 #pragma once
 #include "signal.hpp"
+#include "proxy_json.hpp"
 #include "../session/cpace.hpp"
 #include <nlohmann/json.hpp>
 namespace ad::sessionSignal {
@@ -18,34 +19,39 @@ inline std::string newId() {
 }
 inline std::string text(wire::View v, unsigned field) { return std::string(wire::single(v, 2, field).bytes); }
 inline uint64_t integer(wire::View v, unsigned field) { return wire::single(v, 0, field).value; }
-inline Json servers(wire::View grant, unsigned route, bool lab) {
+inline Json servers(wire::View grant, unsigned route, bool lab, unsigned iceField = 2) {
     Json out = Json::array();
-    wire::Reader r(grant);
-    while (auto f = r.next()) {
-        if (f->tag != 2)
-            continue;
-        auth::require(f->type == 2);
-        wire::Reader item(f->bytes);
-        while (auto u = item.next()) {
-            if (u->tag != 1)
+    try {
+        wire::Reader r(grant);
+        while (auto f = r.next()) {
+            if (f->tag != iceField)
                 continue;
-            auto url = u->bytes;
-            auth::require(u->type == 2 && url.size() < 1024);
-            if (route == 1 && (!url.starts_with("stun:") || lab))
-                continue;
-            if (route == 2 && (!url.starts_with("turn:") || url.find("transport=tcp") != url.npos))
-                continue;
-            if (route == 3 && !url.starts_with("turns:"))
-                continue;
-            if (lab)
-                auth::require(route == 3
-                                  ? url.starts_with("turns:127.0.0.1:") && url.ends_with("?transport=tcp")
-                                  : url.starts_with("turn:127.0.0.1:") && url.ends_with("?transport=udp"));
-            auth::require(out.size() < 12);
-            out.push_back({{"url", url},
-                           {"username", route == 1 ? "" : text(f->bytes, 2)},
-                           {"credential", route == 1 ? "" : text(f->bytes, 3)}});
+            auth::require(f->type == 2);
+            wire::Reader item(f->bytes);
+            while (auto u = item.next()) {
+                if (u->tag != 1)
+                    continue;
+                auto url = u->bytes;
+                auth::require(u->type == 2 && url.size() < 1024);
+                if (route == 1 && (!url.starts_with("stun:") || lab))
+                    continue;
+                if (route == 2 && (!url.starts_with("turn:") || url.find("transport=tcp") != url.npos))
+                    continue;
+                if (route == 3 && !url.starts_with("turns:"))
+                    continue;
+                if (lab)
+                    auth::require(route == 3
+                                      ? url.starts_with("turns:127.0.0.1:") && url.ends_with("?transport=tcp")
+                                      : url.starts_with("turn:127.0.0.1:") && url.ends_with("?transport=udp"));
+                auth::require(out.size() < 12);
+                out.push_back({{"url", url},
+                               {"username", route == 1 ? "" : text(f->bytes, 2)},
+                               {"credential", route == 1 ? "" : text(f->bytes, 3)}});
+            }
         }
+    } catch (...) {
+        proxy::wipeWorkerJson(out);
+        throw;
     }
     return out;
 }

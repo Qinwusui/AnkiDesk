@@ -1,6 +1,7 @@
 #pragma once
 #import "RTCRtpTransceiver.h"
 #include "../session/display_tracks.hpp"
+#include "../session/relay_budget.hpp"
 
 // Create only the exact send-only track slots in the local grant. Detaching a
 // source keeps its negotiated MID alive, without keeping its capturer or
@@ -11,7 +12,7 @@ class DisplaySender {
     RTCVideoSource *source = nil;
     RTCVideoCapturer *capture = nil;
     NSString *name = nil;
-    unsigned width = 0, height = 0;
+    unsigned width = 0, height = 0, maxKbps = 0;
     unsigned currentWidth = 0, currentHeight = 0, ceiling = 0;
     void attach(RTCPeerConnectionFactory *factory) {
         ad::auth::require(!source && !capture);
@@ -23,8 +24,8 @@ class DisplaySender {
 
   public:
     DisplaySender(RTCPeerConnectionFactory *factory, RTCPeerConnection *pc,
-                  const ad::control::DisplayTracks &grant, unsigned index, unsigned w, unsigned h)
-        : permission(grant), width(w), height(h) {
+                  const ad::control::DisplayTracks &grant, unsigned index, unsigned w, unsigned h, unsigned ceilingKbps = 0)
+        : permission(grant), width(w), height(h), maxKbps(ceilingKbps) {
         ad::auth::require(w >= 16 && h >= 16 && w <= 3840 && h <= 2160 && !((w | h) & 1));
         name = [NSString stringWithUTF8String:grant.id(index).c_str()];
         auto tx = [RTCRtpTransceiverInit new];
@@ -56,6 +57,7 @@ class DisplaySender {
     }
     void configure(unsigned w, unsigned h, unsigned kbps) {
         ad::auth::require(source && capture && w <= width && h <= height && kbps <= 8000);
+        kbps = ad::control::capVideoKbps(kbps, maxKbps);
         if (currentWidth == w && currentHeight == h && ceiling == kbps)
             return;
         currentWidth = w;
@@ -64,6 +66,7 @@ class DisplaySender {
         [source adaptOutputFormatToWidth:w height:h fps:30];
         auto params = sender.parameters;
         params.degradationPreference = @(RTCDegradationPreferenceMaintainFramerateAndResolution);
+        ad::auth::require(params.encodings.count == 1);
         for (RTCRtpEncodingParameters *layer in params.encodings) {
             layer.maxFramerate = @30;
             layer.minBitrateBps = kbps ? @(std::min(850u, kbps / 2) * 1000) : @2000000;

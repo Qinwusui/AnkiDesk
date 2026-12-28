@@ -22,6 +22,7 @@ const continuityPrefix = "ankidesk:live:v1:"
 const claimLimit = (maxFrameBytes - 4096) / 74
 
 type leaseRecord struct {
+	TURNUsername               string `json:",omitempty"` // Revocation handle only; never the credential.
 	SignedOffer                bool
 	ID, User, Controller, Host string
 	ControllerUser, HostUser   string
@@ -120,7 +121,7 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-// Called before opening the API listener, reserving both roles even if a
+// RestoreContinuity runs before opening the API listener, reserving both roles even if a
 // competing controller signs in before the old Host. No WebRTC secret is
 // reissued. Both peers still have to return with their own per-side proofs.
 func (h *Hub) RestoreContinuity(ctx context.Context) error {
@@ -148,6 +149,11 @@ func (h *Hub) RestoreContinuity(ctx context.Context) error {
 			if !h.validLease(ctx, r) {
 				continue
 			}
+			if h.guarded() && (r.Route > 1 || r.TURNUsername != "") {
+				// A legacy credential cannot be adopted as a budgeted relay lease.
+				h.revokeTURN(r.TURNUsername)
+				continue
+			}
 			ttl, err := h.cache.PTTL(ctx, key).Result()
 			if err != nil {
 				return err
@@ -157,7 +163,7 @@ func (h *Hub) RestoreContinuity(ctx context.Context) error {
 			}
 			until := minTime(time.Now().Add(min(ttl, signalGrace)), r.Expires)
 			ctrlUser, hostUser := r.controllerOwner(), r.hostOwner()
-			s := &liveSession{signedOffer: r.SignedOffer, id: r.ID, userID: ctrlUser, controllerUserID: ctrlUser, hostUserID: hostUser, crossAccount: ctrlUser != hostUser, host: r.Host, controller: r.Controller, transferRoute: r.Route, accountAuthCapable: true, accepted: true,
+			s := &liveSession{turnUsername: r.TURNUsername, signedOffer: r.SignedOffer, id: r.ID, userID: ctrlUser, controllerUserID: ctrlUser, hostUserID: hostUser, crossAccount: ctrlUser != hostUser, host: r.Host, controller: r.Controller, transferRoute: r.Route, accountAuthCapable: true, accepted: true,
 				lease: &continuityLease{record: r, missing: map[string]time.Time{r.Host: until, r.Controller: until}}}
 			h.mu.Lock()
 			if h.liveByID[r.ID] == nil && h.canReserveLocked(&clientConn{deviceID: r.Controller, parallelFiles: true}, &clientConn{deviceID: r.Host, parallelFiles: true}, r.Route) {
@@ -245,6 +251,10 @@ func (h *Hub) validateClaims(ctx context.Context, c *clientConn, claims []*pb.Co
 		}
 		h.mu.RLock()
 		s := h.liveByID[id]
+		if s == nil || !s.includes(c.deviceID) || !s.resumable(time.Now()) {
+			h.mu.RUnlock()
+			continue
+		}
 		r := s.lease.record
 		expectedOwner := r.controllerOwner()
 		expected, key := r.ControllerHash, r.ControllerKey
@@ -269,11 +279,16 @@ func (h *Hub) installConnection(c *clientConn, valid map[string]*liveSession) *c
 	prev := h.byDevice[c.deviceID]
 	ack := &pb.HelloAck{PingIntervalSeconds: pingIntervalSeconds}
 	var abandon []*liveSession
+	var downgrade []*relayGrant
 	for _, s := range h.liveByID {
 		if !s.includes(c.deviceID) {
 			continue
 		}
 		if s.lease != nil && valid[s.id] == s && s.resumable(time.Now()) {
+			if !c.relayBudget && s.grant != nil {
+				downgrade = append(downgrade, s.grant)
+				h.detachRelayLocked(s)
+			}
 			delete(s.lease.missing, c.deviceID)
 			h.scheduleLeaseLocked(s)
 			ack.RetainedSessionIds = append(ack.RetainedSessionIds, s.id)
@@ -289,6 +304,9 @@ func (h *Hub) installConnection(c *clientConn, valid map[string]*liveSession) *c
 	}
 	h.byUser[c.userID][c.deviceID] = c
 	h.mu.Unlock()
+	for _, g := range downgrade {
+		h.releaseGrant(g)
+	}
 	for _, s := range abandon {
 		h.endIfCurrent(s, pb.EndReason_END_REASON_NOT_AUTHORIZED, c.deviceID)
 	}

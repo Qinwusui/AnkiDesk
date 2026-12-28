@@ -238,7 +238,7 @@ Rectangle {
                         ? "自动跟随系统静态代理及 PAC 脚本（未配置时直连）。保存后立即清除已保存的代理密码。"
                         : dlg.draftMode === "socks5"
                           ? "SOCKS5 默认通过代理端远程解析域名（socks5h）。启用后需先测试信令连通。"
-                          : "HTTP CONNECT 隧道代理。支持直接粘贴 http://user:pass@host:port 自动拆分。"
+                          : "HTTP CONNECT 隧道代理。支持直接粘贴 http://user:pass@proxy.example:8080 自动拆分。"
             }
 
             // Manual fields

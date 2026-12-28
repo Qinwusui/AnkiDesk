@@ -33,6 +33,10 @@ type Config struct {
 	TURNRelayMax             uint16
 	TURNSecret               []byte
 	TURNExternalAddr         string
+	CloudflareTURNKeyID      string
+	CloudflareTURNToken      string
+	RelayAccount             string
+	RelayAnchor              time.Time
 	TURNTLSOrigin            string
 	TURNControlAddr          string
 	TURNControlToken         string

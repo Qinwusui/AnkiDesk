@@ -4,6 +4,20 @@
 
 namespace ad::proxy {
 
+// Worker init and relay rotation contain ephemeral TURN credentials as well
+// as proxy passwords. Wipe every string before releasing these JSON buffers.
+inline void wipeWorkerJson(nlohmann::json &value) {
+    if (value.is_string())
+        wipeString(value.get_ref<std::string &>());
+    else if (value.is_structured())
+        for (auto &child : value)
+            wipeWorkerJson(child);
+}
+struct WipeWorkerJson {
+    nlohmann::json &value;
+    ~WipeWorkerJson() { wipeWorkerJson(value); }
+};
+
 inline nlohmann::json toJson(const WireProxy &p) {
     nlohmann::json j{{"mode", modeName(p.mode)},
                      {"host", p.host},

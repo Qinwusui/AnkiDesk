@@ -21,6 +21,8 @@ import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpCapabilities
+import org.webrtc.RTCStatsReport
+import org.webrtc.RtpSender
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
@@ -71,7 +73,8 @@ class AndroidWebRtcEngine(
 
     override fun createPeerConnection(iceServers: List<IceServerConfig>, forceRelay: Boolean): AnkiPeerConnection {
         val proxy = proxyProvider()
-        val effectiveRelay = forceRelay || proxy.isManualActive
+        val effectiveRelay = forceRelay || proxy.isManualActive ||
+            (proxy.isNonDirect && iceServers.any { cfg -> cfg.urls.any(::isTurnUrl) })
         return createWithTurnTls(iceServers, effectiveRelay, proxy) { endpoints ->
             AndroidPeerConnection(factory, eglBase.eglBaseContext, endpoints, effectiveRelay)
         }
@@ -194,12 +197,16 @@ private class AndroidPeerConnection(
     private val factory: PeerConnectionFactory,
     private val eglContext: EglBase.Context,
     iceServers: List<IceServerConfig>,
-    forceRelay: Boolean,
+    private val forceRelay: Boolean,
 ) : AnkiPeerConnection {
     private val eventsFlow = MutableSharedFlow<PeerEvent>(replay = ANDROID_EVENT_REPLAY, extraBufferCapacity = ANDROID_EVENT_BUFFER)
     private val closed = AtomicBoolean(false)
     private val channels = mutableListOf<AndroidAnkiDataChannel>()
     private val videoHandles = mutableListOf<LocalVideoTrackHandle>()
+    // getSenders() disposes prior Java sender wrappers, including addTrack()'s
+    // result. Keep our registered senders so capture cleanup stays valid.
+    private val videoSenders = mutableListOf<RtpSender>()
+    private val limitRelayVideo = forceRelay || iceServers.any { cfg -> cfg.urls.any(::isTurnUrl) }
     private val emittedTrackIds = mutableSetOf<String>()
 
     @Volatile
@@ -211,6 +218,12 @@ private class AndroidPeerConnection(
     @Volatile
     private var selectedRelay: Boolean = forceRelay
 
+    @Volatile
+    private var selectedPairIds: Set<String> = emptySet()
+
+    @Volatile
+    private var rotationBaseline: Set<String>? = null
+
     override val events: Flow<PeerEvent> = eventsFlow.asSharedFlow()
     override val localFingerprint: String?
         get() = localFp ?: extractSha256Fingerprint(runCatching { raw.localDescription?.description }.getOrNull())
@@ -219,7 +232,7 @@ private class AndroidPeerConnection(
 
     private val raw: PeerConnection
 
-    init {
+    private fun configuration(iceServers: List<IceServerConfig>): PeerConnection.RTCConfiguration {
         val rtcIce =
             iceServers.map { cfg ->
                 PeerConnection.IceServer
@@ -228,16 +241,18 @@ private class AndroidPeerConnection(
                     .setPassword(cfg.credential)
                     .createIceServer()
             }
-        val rtcCfg =
-            PeerConnection.RTCConfiguration(rtcIce).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-                iceTransportsType =
-                    if (forceRelay) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL
-            }
+        return PeerConnection.RTCConfiguration(rtcIce).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            iceTransportsType =
+                if (forceRelay) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL
+        }
+    }
+
+    init {
         val created =
             factory.createPeerConnection(
-                rtcCfg,
+                configuration(iceServers),
                 object : NoopAndroidPeerObserver() {
                     override fun onIceCandidate(candidate: IceCandidate) {
                         val sdp = candidate.sdp.orEmpty()
@@ -267,7 +282,7 @@ private class AndroidPeerConnection(
                         if (mapped == PeerConnectionStatus.Connected) {
                             emitConnectedStats()
                         } else {
-                            eventsFlow.tryEmit(PeerEvent.ConnectionStatus(mapped))
+                            eventsFlow.tryEmit(PeerEvent.ConnectionStatus(mapped, usingRelay = selectedRelay))
                         }
                     }
 
@@ -275,10 +290,8 @@ private class AndroidPeerConnection(
                         val isRelay =
                             event.local?.sdp?.contains("typ relay", ignoreCase = true) == true ||
                                 event.remote?.sdp?.contains("typ relay", ignoreCase = true) == true
-                        if (isRelay) {
-                            selectedRelay = true
-                            eventsFlow.tryEmit(PeerEvent.ConnectionStatus(PeerConnectionStatus.Connected, usingRelay = true))
-                        }
+                        selectedRelay = isRelay
+                        emitConnectedStats()
                     }
                 },
             )
@@ -328,6 +341,7 @@ private class AndroidPeerConnection(
         localFp = extractSha256Fingerprint(sdp) ?: localFp
         raw.setLocalDescription(sdpSetObserver(deferred) {}, SessionDescription(rtcType, sdp))
         deferred.await()
+        enforceRelayVideoLimit()
     }
 
     override suspend fun setRemoteDescription(type: SignalingSdpType, sdp: String) {
@@ -336,6 +350,7 @@ private class AndroidPeerConnection(
         remoteFp = extractSha256Fingerprint(sdp) ?: remoteFp
         raw.setRemoteDescription(sdpSetObserver(deferred) {}, SessionDescription(rtcType, sdp))
         deferred.await()
+        enforceRelayVideoLimit()
     }
 
     override fun addIceCandidate(candidate: String, sdpMid: String, sdpMLineIndex: Int) {
@@ -346,17 +361,27 @@ private class AndroidPeerConnection(
         synchronized(videoHandles) {
             if (closed.get()) return null
             val (track, handle) = AndroidScreenCaptureBridge.provider?.createScreenVideoTrack(factory, eglContext, fps) ?: return null
+            if (limitRelayVideo) track.setEnabled(false)
             var attached = false
+            var sender: RtpSender? = null
             try {
-                val sender = raw.addTrack(track, listOf("ankidesk-stream"))
+                sender = raw.addTrack(track, listOf("ankidesk-stream"))
+                val registeredSender = sender
+                videoSenders += registeredSender
+                check(applyRelayVideoLimit()) { "Could not enforce relay video bitrate" }
+                if (limitRelayVideo) track.setEnabled(true)
                 val registration =
                     object : LocalVideoTrackHandle {
                         private val disposed = AtomicBoolean(false)
 
                         override fun dispose() {
                             if (!disposed.compareAndSet(false, true)) return
-                            runCatching { raw.removeTrack(sender) }
-                            handle.dispose()
+                            synchronized(videoHandles) {
+                                runCatching { raw.removeTrack(registeredSender) }
+                                videoSenders.remove(registeredSender)
+                                handle.dispose()
+                                if (!closed.get()) enforceRelayVideoLimit()
+                            }
                         }
                     }
                 runCatching { preferH264OnVideoTransceivers() }
@@ -365,7 +390,13 @@ private class AndroidPeerConnection(
                 attached = true
                 registration
             } finally {
-                if (!attached) handle.dispose()
+                if (!attached) {
+                    sender?.let {
+                        runCatching { raw.removeTrack(it) }
+                        videoSenders.remove(it)
+                    }
+                    handle.dispose()
+                }
             }
         }
 
@@ -397,6 +428,7 @@ private class AndroidPeerConnection(
     override suspend fun roundTripTimeMillis(): Int? =
         suspendCancellableCoroutine { continuation ->
             raw.getStats { report ->
+                emitConnectedStats(report)
                 val stats = report.statsMap
                 val transport =
                     stats.values
@@ -407,31 +439,75 @@ private class AndroidPeerConnection(
             }
         }
 
-    private fun emitConnectedStats() {
-        raw.getStats { report ->
-            var relay = selectedRelay
-            var codec = ""
-            val localCandidates = mutableMapOf<String, String>()
-            for (stat in report.statsMap.values) {
-                if (stat.type == "local-candidate") {
-                    localCandidates[stat.id] = stat.members["candidateType"]?.toString().orEmpty()
-                }
+    override suspend fun updateRelayServers(servers: List<IceServerConfig>): Boolean =
+        synchronized(videoHandles) {
+            if (closed.get() || !forceRelay || rotationBaseline != null || selectedPairIds.isEmpty() ||
+                servers.none { cfg -> cfg.urls.any(::isTurnUrl) }
+            ) return false
+            try {
+                if (!applyRelayVideoLimit()) return false
+                rotationBaseline = selectedPairIds
+                if (!raw.setConfiguration(configuration(servers))) return false
+                raw.restartIce()
+                true
+            } catch (_: Exception) {
+                false
             }
-            for (stat in report.statsMap.values) {
-                if (stat.type == "candidate-pair" && stat.members["state"]?.toString() == "succeeded") {
-                    val localId = stat.members["localCandidateId"]?.toString()
-                    if (localId != null && localCandidates[localId] == "relay") relay = true
-                }
-                if (stat.type == "codec") {
-                    val mime = stat.members["mimeType"]?.toString().orEmpty()
-                    if (mime.startsWith("video/", ignoreCase = true)) {
-                        codec = mime.removePrefix("video/")
-                    }
-                }
-            }
-            Log.w("AnkiDeskVideo", "PeerConnection connected: relay=$relay codec=$codec")
-            eventsFlow.tryEmit(PeerEvent.ConnectionStatus(PeerConnectionStatus.Connected, usingRelay = relay, negotiatedCodec = codec))
         }
+
+    private fun enforceRelayVideoLimit() {
+        synchronized(videoHandles) {
+            if (!runCatching { applyRelayVideoLimit() }.getOrDefault(false)) {
+                videoSenders.forEach { it.track()?.setEnabled(false) }
+                eventsFlow.tryEmit(PeerEvent.ConnectionStatus(PeerConnectionStatus.Failed, usingRelay = forceRelay))
+                close()
+                error("Could not enforce relay video bitrate")
+            }
+        }
+    }
+
+    private fun applyRelayVideoLimit(): Boolean {
+        if (!limitRelayVideo) return true
+        val senders = videoSenders.toList()
+        val parameters = senders.map { it.parameters }
+        val limit = relayVideoBitratePerEncoding(parameters.map { it.encodings.size }) ?: return true
+        return senders.zip(parameters).all { (sender, params) ->
+            params.encodings.forEach {
+                it.minBitrateBps = null
+                it.maxBitrateBps = limit
+            }
+            sender.setParameters(params)
+        }
+    }
+
+    private fun emitConnectedStats(report: RTCStatsReport? = null) {
+        if (closed.get() || raw.connectionState() != PeerConnection.PeerConnectionState.CONNECTED) return
+        if (report == null) {
+            raw.getStats { emitConnectedStats(it) }
+            return
+        }
+        val stats = report.statsMap
+        val pairIds = stats.values.asSequence().filter { it.type == "transport" }
+            .mapNotNull { it.members["selectedCandidatePairId"] as? String }.toSet()
+        selectedPairIds = pairIds
+        val reportedRelay = selectedIceUsesRelay(
+            stats.values.asSequence().filter { it.type == "transport" }.map { it.members },
+        ) { stats[it]?.members }
+        val baseline = rotationBaseline
+        if (baseline != null) {
+            // Old-pair polls must not acknowledge a fresh credential allocation.
+            if (!relayRotationSelectedPairChanged(baseline, pairIds, reportedRelay)) return
+            rotationBaseline = null
+        }
+        val relay = reportedRelay ?: selectedRelay
+        selectedRelay = relay
+        val stream = stats.values.firstOrNull {
+            it.type in listOf("inbound-rtp", "outbound-rtp") &&
+                (it.members["kind"] == "video" || it.members["mediaType"] == "video")
+        }
+        val codecId = stream?.members?.get("codecId") as? String
+        val codec = stats[codecId]?.members?.get("mimeType")?.toString()?.substringAfter('/') ?: ""
+        eventsFlow.tryEmit(PeerEvent.ConnectionStatus(PeerConnectionStatus.Connected, usingRelay = relay, negotiatedCodec = codec))
     }
 }
 

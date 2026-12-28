@@ -43,9 +43,10 @@ class DisplayRates {
     };
     std::array<Lane, 3> lanes;
     unsigned policy;
+    unsigned maxKbps = 0;
 
   public:
-    explicit DisplayRates(unsigned value) : policy(value) {
+    explicit DisplayRates(unsigned value, unsigned ceiling = 0) : policy(value), maxKbps(ceiling) {
         require(policy <= VideoProfile::smooth + 1);
         // Multi-track video has its own authenticated 1080p30 ceiling. Detail
         // mode keeps the higher resolution longer, never raises this ceiling.
@@ -106,6 +107,7 @@ class DisplayRates {
         auto t = lane.video.target();
         if (policy == VideoProfile::detail + 1 && t.height == 720 && t.kbps >= 1500)
             t.height = 1080;
+        t.kbps = capVideoKbps(t.kbps, maxKbps);
         t.fps = std::min(t.fps, lane.demand);
         return t;
     }

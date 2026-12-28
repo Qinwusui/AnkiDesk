@@ -30,6 +30,8 @@ internal class ControllerRequest(
     var attempt: ControllerAttempt? = null
     var lastAttempt: ControllerAttempt? = null
     var recovery: RecoveryWindow? = null
+    var relayRetried = false
+    var preferRelay = forceRelay
     var established = false
     var temporaryResume: TemporaryResumeProof? = null
     val terminal = CompletableDeferred<AttemptFailure>()
@@ -79,6 +81,13 @@ internal val REQUIRED_SESSION_CHANNELS = setOf("control", "input", "pointer")
 internal class ControllerAttempt(val sessionId: String, displayCount: Int = 1) {
     var displays: DisplaySelection? = if (displayCount == 1) null else DisplaySelection(displayCount)
     val singleDisplayInputEpoch = MutableStateFlow(ByteString.EMPTY)
+    var canRequestRelay = false
+    var relay: RelayLease? = null
+    var transportConnecting = false
+    @kotlin.concurrent.Volatile
+    var usingRelay = false
+    @kotlin.concurrent.Volatile
+    var directConfirmed = false
     var peer: AnkiPeerConnection? = null
     var control: AnkiDataChannel? = null
     var input: AnkiDataChannel? = null

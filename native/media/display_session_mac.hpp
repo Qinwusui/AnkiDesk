@@ -138,7 +138,7 @@ static void host(Json &init, DesktopEndpoint *ep, RTCPeerConnection *pc, RTCPeer
     ep->verified = true;
     ep->exchange.pending.authorize();
     const auto policy = init.at("displayPolicy").get<unsigned>();
-    ep->displayRates = std::make_unique<ctl::DisplayRates>(policy);
+    ep->displayRates = std::make_unique<ctl::DisplayRates>(policy, ctl::relayVideoKbps(init.value("budgetRelay", false), count));
     auto &rates = *ep->displayRates;
     DisplayStats stats;
     std::array<unsigned, limit> priorRates{};
@@ -147,7 +147,8 @@ static void host(Json &init, DesktopEndpoint *ep, RTCPeerConnection *pc, RTCPeer
     std::vector<std::unique_ptr<DisplaySender>> senders;
     for (unsigned i = 0; i < count; i++)
         senders.push_back(
-            std::make_unique<DisplaySender>(factory, pc, tracks, i, sources.width[i], sources.height[i]));
+            std::make_unique<DisplaySender>(factory, pc, tracks, i, sources.width[i], sources.height[i],
+                                            ctl::relayVideoKbps(init.value("budgetRelay", false), count)));
     if (init.value("macVideo", false))
         for (RTCRtpTransceiver *tx in pc.transceivers)
             ad::macVideo::configure(factory, tx, ctl::video::avc);

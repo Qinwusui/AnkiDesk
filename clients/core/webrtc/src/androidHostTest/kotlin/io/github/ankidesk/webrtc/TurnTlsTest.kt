@@ -1,5 +1,11 @@
 package io.github.ankidesk.webrtc
 
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.runTest
+import io.github.ankidesk.domain.session.EffectiveProxy
+import io.github.ankidesk.domain.session.ProxyFailureException
+import io.github.ankidesk.domain.session.ProxyMode
+import io.github.ankidesk.domain.session.SignalingSdpType
 import io.github.ankidesk.domain.session.IceServerConfig
 import java.io.DataInputStream
 import java.net.BindException
@@ -8,6 +14,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
@@ -66,6 +73,69 @@ class TurnTlsTest {
             } catch (busy: BindException) {
                 if (start.elapsedNow() >= 2.seconds) throw busy
                 Thread.sleep(10)
+            }
+        }
+    }
+
+    @Test
+    fun rotationPreservesBridgeAndPropagatesRejection() = runTest {
+        val initial = IceServerConfig(listOf(origin), "initial-user", "initial-credential")
+        var installed = emptyList<IceServerConfig>()
+        var accept = true
+        var nativeClosed = false
+        val native = object : AnkiPeerConnection {
+            override val events = emptyFlow<PeerEvent>()
+            override val localFingerprint: String? = null
+            override val remoteFingerprint: String? = null
+            override fun createDataChannel(label: String, ordered: Boolean, maxRetransmits: Int?): AnkiDataChannel = error("unused")
+            override suspend fun createOffer(): String = error("unused")
+            override suspend fun createAnswer(): String = error("unused")
+            override suspend fun setLocalDescription(type: SignalingSdpType, sdp: String) = Unit
+            override suspend fun setRemoteDescription(type: SignalingSdpType, sdp: String) = Unit
+            override fun addIceCandidate(candidate: String, sdpMid: String, sdpMLineIndex: Int) = Unit
+            override fun attachScreenVideoTrack(fps: Int): LocalVideoTrackHandle? = null
+            override suspend fun updateRelayServers(servers: List<IceServerConfig>): Boolean {
+                installed = servers
+                return accept
+            }
+            override fun close() { nativeClosed = true }
+        }
+        val proxy = EffectiveProxy(ProxyMode.Socks5, "127.0.0.1", 1080)
+        val peer = createWithTurnTls(listOf(initial), true, proxy) { installed = it; native }
+        try {
+            val localUrl = installed.single().urls.single()
+            assertTrue(localUrl.startsWith("turn:127.0.0.1:"))
+            val rotated = initial.copy(username = "rotated-user", credential = "rotated-credential")
+            assertTrue(peer.updateRelayServers(listOf(rotated)))
+            assertEquals(rotated.copy(urls = listOf(localUrl)), installed.single())
+            accept = false
+            assertFalse(peer.updateRelayServers(listOf(rotated)))
+            assertFalse(peer.updateRelayServers(listOf(rotated.copy(urls = listOf("turn:relay.example.org:3478?transport=udp")))))
+            assertFalse(peer.updateRelayServers(listOf(rotated.copy(urls = listOf("turns:other.example.org:443?transport=tcp")))))
+            assertFalse(peer.updateRelayServers(emptyList()))
+        } finally {
+            peer.close()
+        }
+        assertTrue(nativeClosed)
+        assertFalse(peer.updateRelayServers(listOf(initial)))
+    }
+
+    @Test
+    fun manualProxyNeverFallsBackToNativeIce() {
+        val proxy = EffectiveProxy(ProxyMode.Http, "127.0.0.1", 8080)
+        for (servers in listOf(
+            emptyList(),
+            listOf(IceServerConfig(listOf("stun:stun.example.org:3478"), "", "")),
+            listOf(IceServerConfig(listOf("turn:relay.example.org:3478?transport=udp"), "user", "credential")),
+            listOf(IceServerConfig(listOf("turns:bad@origin.invalid:443?transport=tcp"), "user", "credential")),
+        )) {
+            assertFailsWith<ProxyFailureException> {
+                createWithTurnTls(servers, true, proxy) { error("native ICE must not be used") }
+            }
+        }
+        assertFailsWith<ProxyFailureException> {
+            createWithTurnTls(listOf(IceServerConfig(listOf(origin), "user", "credential")), true, proxy.copy(port = 0)) {
+                error("invalid proxy must not be ignored")
             }
         }
     }

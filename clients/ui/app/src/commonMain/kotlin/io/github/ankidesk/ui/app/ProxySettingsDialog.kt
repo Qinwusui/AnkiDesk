@@ -206,8 +206,8 @@ internal fun ProxySettingsDialog(
                                 if (isZh) "自动跟随系统静态代理及 PAC 脚本。保存后立即删除已保存的代理密码。"
                                 else "Follow OS proxy/PAC settings. Saving deletes any stored proxy password immediately."
                             ProxyMode.Http ->
-                                if (isZh) "HTTP CONNECT 隧道代理，支持粘贴 http://user:pass@host:port 自动拆分。"
-                                else "HTTP CONNECT proxy. Paste http://user:pass@host:port to auto-fill."
+                                if (isZh) "HTTP CONNECT 隧道代理，支持粘贴 http://user:pass@proxy.example:8080 自动拆分。"
+                                else "HTTP CONNECT proxy. Paste http://user:pass@proxy.example:8080 to auto-fill."
                             ProxyMode.Socks5 ->
                                 if (isZh) "SOCKS5 默认通过代理端远程解析域名（socks5h），支持账密认证。"
                                 else "SOCKS5 with remote DNS resolution (socks5h) and optional auth."

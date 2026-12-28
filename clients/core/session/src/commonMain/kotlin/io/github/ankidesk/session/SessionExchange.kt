@@ -51,6 +51,7 @@ private class Incoming(val offer: ExchangeOffer, val hash: ByteString, var data:
 class SessionExchange internal constructor(
     private val wire: AnkiDataChannel,
     initialAutoSync: Boolean = false,
+    private val pngAllowed: () -> Boolean = { true },
 ) {
     private val lock = Mutex()
     private val sending = Mutex()
@@ -144,7 +145,7 @@ class SessionExchange internal constructor(
         lock.withLock {
             val current = incoming?.takeIf { it.offer === offer && it.data == null } ?: return@withLock false
             offerState.value = null
-            if (!accept) {
+            if (!accept || (offer.kind == ExchangeKind.Png && !pngAllowed())) {
                 clearIncoming()
                 packet(DECLINE) { writeInt(offer.id) }
             } else {
@@ -153,10 +154,17 @@ class SessionExchange internal constructor(
             }
         }
 
-    fun consume(value: ReceivedExchange): Boolean = receivedState.compareAndSet(value, null)
+    fun consume(value: ReceivedExchange): Boolean {
+        if (value.offer.kind == ExchangeKind.Png && !pngAllowed()) {
+            receivedState.compareAndSet(value, null)
+            return false
+        }
+        return receivedState.compareAndSet(value, null)
+    }
 
     suspend fun send(content: ExchangeContent): ExchangeResult {
         val kind = content.kind
+        if (kind == ExchangeKind.Png && !pngAllowed()) return ExchangeResult.Declined
         if (content.bytes.size !in 1..kind.maxBytes || peer.value == null) return ExchangeResult.Failed
         if (!sending.tryLock()) return ExchangeResult.Busy
         val id = ++counter
@@ -187,6 +195,7 @@ class SessionExchange internal constructor(
             }
             var offset = 0
             while (offset < bytes.size) {
+                if (kind == ExchangeKind.Png && !pngAllowed()) return ExchangeResult.Declined
                 val end = minOf(offset + CHUNK, bytes.size)
                 if (!packet(DATA) { writeInt(id).writeInt(offset).write(bytes.substring(offset, end)) }) return ExchangeResult.Failed
                 if (reply(id, IO_TIMEOUT_MS) != end) return ExchangeResult.Failed
@@ -217,7 +226,7 @@ class SessionExchange internal constructor(
             val name = input.readByteArray(input.readByte().toLong() and 255).decodeToString(throwOnInvalidSequence = true)
             val digest = input.readByteString(32)
             require(input.exhausted())
-            if (incoming != null || receivedState.value != null || name.isNotEmpty() || count !in 1..kind.maxBytes) {
+            if ((kind == ExchangeKind.Png && !pngAllowed()) || incoming != null || receivedState.value != null || name.isNotEmpty() || count !in 1..kind.maxBytes) {
                 packet(DECLINE) { writeInt(id) }
             } else {
                 val offer = ExchangeOffer(id, kind, count)
@@ -234,6 +243,11 @@ class SessionExchange internal constructor(
     private suspend fun readData(id: Int, input: Buffer) =
         lock.withLock {
             val current = incoming?.takeIf { it.offer.id == id } ?: return@withLock
+            if (current.offer.kind == ExchangeKind.Png && !pngAllowed()) {
+                clearIncoming()
+                packet(ABORT) { writeInt(id) }
+                return@withLock
+            }
             val data = current.data ?: error("Content received before consent")
             val offset = input.readInt()
             require(offset.toLong() == data.size && input.size in 1..CHUNK.toLong() && data.size + input.size <= current.offer.bytes)
@@ -272,8 +286,9 @@ internal suspend fun serveSessionExchange(
     published: MutableStateFlow<SessionExchange?>,
     waitOpen: Boolean = false,
     initialAutoSync: Boolean = false,
+    pngAllowed: () -> Boolean = { true },
 ) {
-    val connection = SessionExchange(wire, initialAutoSync)
+    val connection = SessionExchange(wire, initialAutoSync, pngAllowed)
     try {
         if (waitOpen && withTimeoutOrNull(IO_TIMEOUT_MS) {
                 while (!wire.isOpen) kotlinx.coroutines.delay(20)

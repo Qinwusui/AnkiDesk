@@ -41,6 +41,7 @@ static double now() { return std::chrono::duration<double>(Clock::now().time_sin
 #include "control_mac.hpp"
 #endif
 
+#include "relay_video_mac.hpp"
 #include "ice_restart_mac.hpp"
 
 struct RoutedInput {
@@ -60,7 +61,7 @@ struct RoutedInput {
     std::deque<RoutedInput> displayInput;
     std::mutex routeLock;
     unsigned routeMask, routeRevision;
-    bool resetDisplays, codecSwitching; // owner thread only
+    bool resetDisplays, codecSwitching, budgetRelay; // owner thread only
     ad::exchange::Clipboard exchange;
     ctl::VideoDemand demand;
     ctl::Pulse pulse;
@@ -434,6 +435,7 @@ static void setRemoteMedia(RTCPeerConnection *pc, DesktopEndpoint *ep, bool offe
                  *stage = e ? -1 : 1;
                }];
         require(wait([&] { return *stage != 0; }) && *stage == 1);
+        capRelayVideo(pc, ep->budgetRelay);
         if (ep->restart)
             ep->restart->negotiatedRemote(sdp);
         return;
@@ -461,7 +463,13 @@ static void serviceClipboard(DesktopEndpoint *ep) {
 #ifdef AD_PATTERN_ONLY
             emit({{"op", "focused"}});
 #endif
+        } else if (decision.at("op") == "relay-update") {
+            require(ep->restart && ep->verified);
+            ep->restart->relayUpdate(decision);
+            ad::media::wipeRelayIce(decision);
         } else if (decision.at("op") == "restart-ice") {
+            if (ep->restart && ep->restart->usesInBand())
+                return;
             require(ep->restart && ep->verified && !ep->codecSwitching && !ep->pauseForHandoff);
             ep->restart->command(ep->pulse, decision);
         } else if (ep.host && decision.at("op") == "handoff-pause") {
@@ -503,17 +511,19 @@ static void serviceClipboard(DesktopEndpoint *ep) {
 static bool viable(DesktopEndpoint *ep, RTCPeerConnection *pc) {
     return agentAlive() && !ep->failed && ep.channel.readyState == RTCDataChannelStateOpen &&
            (pc.connectionState == RTCPeerConnectionStateConnected ||
-            (ep->pulse.supported() && pc.connectionState == RTCPeerConnectionStateDisconnected) ||
+            ((ep->pulse.supported() || ep->pulse.suspended()) && pc.connectionState == RTCPeerConnectionStateDisconnected) ||
             (ep->restart && ep->restart->busy() &&
              pc.connectionState == RTCPeerConnectionStateConnecting));
 }
 static bool pulseTick(DesktopEndpoint *ep, RTCPeerConnection *pc, bool &wasHolding, auto changed) {
+    if (ep->restart && !ep->codecSwitching && !ep->pauseForHandoff)
+        ep->restart->rotate(ep->pulse);
     if (!viable(ep, pc) ||
         !ep->pulse.tick(Clock::now(), pc.connectionState != RTCPeerConnectionStateConnected,
                         [&](const auto &message) { send(ep, message); }))
         return false;
     if (ep->restart)
-        ep->restart->tick(ep->pulse);
+        ep->restart->tick(ep->pulse, [&](const auto &frame) { send(ep, frame); });
     bool hold = ep->pulse.suspended();
     if (hold != wasHolding) {
         Json status{{"op", hold ? "transport-hold" : "transport-back"}};
@@ -526,6 +536,8 @@ static bool pulseTick(DesktopEndpoint *ep, RTCPeerConnection *pc, bool &wasHoldi
     }
     if (!hold && ep->restart && !ep->restart->busy() && !ep->codecSwitching)
         ep->restart->observe(ep->pathChanged.exchange(false));
+    if (ep->restart && !ep->codecSwitching && !ep->pauseForHandoff)
+        ep->restart->startInBand(ep->pulse);
     return true;
 }
 static void consume(DesktopEndpoint *ep, RTCPeerConnection *pc) {
@@ -543,6 +555,10 @@ static void consume(DesktopEndpoint *ep, RTCPeerConnection *pc) {
             ep->inbox.packets.pop_front();
         }
         auto msg = wire::single(ctl::raw(frame), 2);
+        if (msg.tag == 5 && ep->restart && ep->restart->usesInBand()) {
+            ep->restart->inBandDescription(ep->pulse, ctl::raw(frame));
+            continue;
+        }
         if (msg.tag == 11) {
 #ifdef AD_PATTERN_ONLY
             if (ep->losePulse)
@@ -595,9 +611,10 @@ static void consume(DesktopEndpoint *ep, RTCPeerConnection *pc) {
             auto candidate = [[RTCIceCandidate alloc] initWithSdp:ns(std::string(ice))
                                                     sdpMLineIndex:int(index)
                                                            sdpMid:ns(mid)];
-            [pc addIceCandidate:candidate
-                completionHandler:^(NSError *){
-                }];
+            if (ep->restart && ep->restart->usesInBand())
+                ep->restart->inBandCandidate(candidate);
+            else
+                [pc addIceCandidate:candidate completionHandler:^(NSError *) {}];
         } else
             require(!ep.host && (msg.tag == 7 || msg.tag == 9));
     }
@@ -640,6 +657,7 @@ struct SessionActivity {
 };
 static void run(Json &init) {
     const bool host = init.at("host").get<bool>(), relay = init.at("relay").get<bool>();
+    require(!init.value("budgetRelay", false) || relay);
     auto sid = init.at("sid").get<std::string>(), local = init.at("local").get<std::string>(),
          peer = init.at("peer").get<std::string>();
     require(init.at("op") == "start-view" && auth::uuid(sid) && auth::uuid(local) && auth::uuid(peer) &&
@@ -739,6 +757,7 @@ static void run(Json &init) {
         cfg.iceTransportPolicy = RTCIceTransportPolicyRelay;
     auto constraints = [[RTCMediaConstraints alloc] initWithMandatoryConstraints:nil optionalConstraints:nil];
     auto ep = [DesktopEndpoint new];
+    ep->budgetRelay = init.value("budgetRelay", false);
     if (!host && init.value("requestedDisplays", 1u) == 1) {
         __weak DesktopEndpoint *target = ep;
         decoder.present = ^(RTCVideoFrame *frame, RTCVideoRotation rotation) {
@@ -781,19 +800,20 @@ static void run(Json &init) {
     if (host)
         init["hostDisplays"] = [LocalShare activeDisplayCount];
 #endif
-    ep->exchange.configure(init.value("autoClipboard", true), init.value("mobile", false));
+    ep->exchange.configure(init.value("autoClipboard", true), init.value("mobile", false), init.at("relay").get<bool>());
     auto proof =
         proveDesktop(init, [&](const std::string &frame) { send(ep, frame); }, [&] { return receive(ep); });
     if (host)
         require(proof.verified() && open(ep, pc));
     SessionActivity activity;
     emit({{"op", "verified"}, {"relay", relayed}});
-    if (init.at("restartIce").get<bool>()) {
-        require(!init.at("mobile").get<bool>());
+    if (init.at("restartIce").get<bool>() || init.value("budgetRelay", false)) {
+        require(!init.at("mobile").get<bool>() || init.value("budgetRelay", false));
         ep->restart = std::make_unique<MacIceRestart>(pc, constraints, host, relay,
                                                      init.at("displays").get<unsigned>(), mine, theirs,
                                                      host && useDisplayEstimate(init), relayed,
-                                                     !init.at("peerMac").get<bool>());
+                                                     !init.at("peerMac").get<bool>(), init.value("budgetRelay", false),
+                                                     init.value("mobile", false));
     }
     if (tls && ep->restart)
         ep->restart->setRelay(bridgeOrigin, bridgeCert, wireProxy);
@@ -863,6 +883,7 @@ static void run(Json &init) {
         ep->requestedFps = profile.fps;
         const auto sourceWidth = width, sourceHeight = height;
         ctl::AdaptiveVideo adaptive(profile, sourceWidth, sourceHeight);
+        adaptive.limitKbps(ctl::relayVideoKbps(init.value("budgetRelay", false)));
         ctl::QualitySample localLoad;
         auto target = adaptive.target();
         std::tie(width, height) = adaptive.extent(sourceWidth, sourceHeight);
@@ -886,6 +907,8 @@ static void run(Json &init) {
         auto configureVideo = [&](ctl::VideoTarget state) {
             auto params = sender.parameters;
             params.degradationPreference = @(RTCDegradationPreferenceMaintainFramerateAndResolution);
+            require(params.encodings.count == 1);
+            state.kbps = ctl::capVideoKbps(state.kbps, ctl::relayVideoKbps(init.value("budgetRelay", false)));
             for (RTCRtpEncodingParameters *layer in params.encodings) {
                 layer.maxFramerate = @(state.fps);
                 layer.numTemporalLayers = @1;

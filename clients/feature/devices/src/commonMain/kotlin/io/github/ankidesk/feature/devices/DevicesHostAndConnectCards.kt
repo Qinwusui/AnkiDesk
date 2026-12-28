@@ -26,6 +26,7 @@ import io.github.ankidesk.domain.device.normalizeConnectCode
 import io.github.ankidesk.domain.session.ConnectionPasswordKind
 import io.github.ankidesk.domain.session.HostAgentStatus
 import io.github.ankidesk.domain.session.MIN_HOST_PASSWORD_LENGTH
+import io.github.ankidesk.domain.session.RelayStatus
 import io.github.ankidesk.ui.designsystem.AnkiButton
 import io.github.ankidesk.ui.designsystem.AnkiButtonVariant
 import io.github.ankidesk.ui.designsystem.AnkiCard
@@ -218,7 +219,14 @@ private fun HostAccessSummary(hostStatus: HostAgentStatus, strings: DevicesStrin
                     variant = AnkiButtonVariant.Danger,
                 )
             }
-            if (hostStatus.statusDetail.isNotBlank()) {
+            if (hostStatus.activeSessionId != null) {
+                val route = if (hostStatus.usingRelay) strings.text("中继 · 仅同步文字", "Relay · Text clipboard only") else strings.text("直连", "Direct")
+                AnkiText(route, color = AnkiTheme.colors.textSecondary)
+            } else if (hostStatus.relayStatus == RelayStatus.Denied) {
+                AnkiText(strings.text("中继暂不可用，请尝试直连。", "Relay unavailable. Try connecting directly."))
+            } else if (hostStatus.relayStatus == RelayStatus.Stopped) {
+                AnkiText(strings.text("中继授权已结束。", "Relay authorization ended."))
+            } else if (hostStatus.statusDetail.isNotBlank()) {
                 AnkiText(strings.text("操作失败，请重新检查设备状态。", "Check device readiness and try again."), color = AnkiTheme.colors.danger)
             }
         }

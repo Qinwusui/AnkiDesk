@@ -15,6 +15,19 @@ HOSTS = {
 }
 # The installer bootstrap can use these additional upstream distribution hosts.
 BUILD_HOSTS = {'cdn.jsdelivr.net', 'curl.se', 'download.libsodium.org', 'files.pythonhosted.org', 'ghcr.io'}
+# These public service dependencies are limited to the clients and tests that use them.
+SERVICE_HOSTS = {
+    'native/agent/frontend.cpp': {'turn.cloudflare.com'},
+    'native/agent/proxy.cpp': {'turn.cloudflare.com'},
+    'native/tests/budget_media_test.cpp': {'turn.cloudflare.com'},
+    'server/internal/signal/hub.go': {'turn.cloudflare.com'},
+    'server/internal/signal/managed_turn_test.go': {'turn.cloudflare.com', 'stun.cloudflare.com'},
+    'server/internal/signal/relay_budget_test.go': {'turn.cloudflare.com'},
+    'server/internal/turnsrv/cloudflare.go': {'rtc.live.cloudflare.com', 'turn.cloudflare.com', 'stun.cloudflare.com'},
+    'server/internal/turnsrv/cloudflare_test.go': {'turn.cloudflare.com', 'stun.cloudflare.com'},
+    'server/internal/turnusage/cloudflare.go': {'api.cloudflare.com'},
+    'server/internal/turnusage/cloudflare_test.go': {'api.cloudflare.com'},
+}
 IP = re.compile(r'(?<![.\d])(?:\d{1,3}\.){3}\d{1,3}(?![.\d])')
 HOST = re.compile(r'\b(?:https?://|wss?://|turns?:|stun:)(?:[^/\s"\'@]*@)?([\w.-]+)', re.I)
 BLOCKED = re.compile(
@@ -43,6 +56,7 @@ def reason(name, data):
         if not (ip == '0.0.0.0' or ip.startswith(('127.', '192.0.2.', '198.51.100.', '203.0.113.'))):
             return 'unexpected IP literal'
     allowed_hosts = HOSTS | BUILD_HOSTS if name in ('scripts/ci/desktop-deps.py', 'scripts/ci/desktop.lock.json') else HOSTS
+    allowed_hosts = allowed_hosts | SERVICE_HOSTS.get(name, set())
     for host in HOST.findall(text):
         if host.lower() not in allowed_hosts and not host.lower().endswith(('.invalid', '.test', '.example', '.example.org')):
             return 'unreviewed network location'

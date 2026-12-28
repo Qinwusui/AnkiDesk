@@ -296,9 +296,16 @@ void Child::cancel() {
         proc->stop();
 }
 void Child::send(std::string msg) {
+    struct ClearMessage {
+        std::string &value;
+        ~ClearMessage() { sodium_memzero(value.data(), value.size()); }
+    } clear{msg};
     check(pending.empty() && msg.size() < (kind == ChildKind::frontend ? 32768 : 131072));
-    pending = std::move(msg);
-    pending += '\n';
+    // Allocate the framed buffer before copying secrets. Appending a newline
+    // to a moved JSON string could reallocate and free an unwiped password.
+    pending.resize(msg.size() + 1);
+    std::copy(msg.begin(), msg.end(), pending.begin());
+    pending.back() = '\n';
     // The foreground pipe is credit based: at most one <=32 KiB page in
     // flight. Dispatch it now rather than sleeping for a polling interval.
     if (kind == ChildKind::frontend)

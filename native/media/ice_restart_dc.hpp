@@ -20,12 +20,13 @@ class DcIceRestart {
     void apply(const std::string &description) {
         bool vp8 = false;
         auto filtered = hosting ? description : receiveVideo(description, vp8, estimate, count);
-        auth::require(!vp8 && rtcSetRemoteDescription(pc, filtered.c_str(), hosting ? "answer" : "offer") >= 0);
+        auth::require(rtcSetRemoteDescription(pc, filtered.c_str(), hosting ? "answer" : "offer") >= 0);
         remote = description;
     }
     void probe(control::Pulse &pulse) {
         stage = Stage::probing;
-        pulse.finishRestart(Clock::now());
+        if (pulse.supported())
+            pulse.finishRestart(Clock::now());
     }
 
   public:
@@ -36,6 +37,7 @@ class DcIceRestart {
           local(ourSdp), remote(theirSdp) {
         auth::require(pc >= 0 && screens && screens <= maxDisplays && mine != theirs);
     }
+    bool busy() const { return stage != Stage::idle; }
     bool checking() const { return stage == Stage::probing; }
     void command(control::Pulse &pulse, const std::string &value, auto renew) {
         if (!pulse.suspended())
@@ -60,6 +62,13 @@ class DcIceRestart {
         stage = Stage::gathering;
     }
     void tick(control::Pulse &pulse, bool complete, auto send) {
+        // KMP may omit the desktop heartbeat. Do not resume on SDP alone;
+        // libjuice must nominate a real replacement relay pair first.
+        if (stage == Stage::probing && !pulse.supported() && pulse.suspended()) {
+            if (selectedRelay().has_value())
+                pulse.finishRestart(Clock::now());
+            return;
+        }
         if (stage != Stage::gathering || (!complete && Clock::now() - started < std::chrono::milliseconds(1400)))
             return;
         char sdp[65537]{};

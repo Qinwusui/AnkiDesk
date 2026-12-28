@@ -67,12 +67,78 @@ type RefreshToken struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type RelayBudgetAllowlist struct {
+	AccountID            string
+	UserID               pgtype.UUID
+	Enabled              bool
+	EmergencyPeriodStart pgtype.Timestamptz
+	EmergencyApprovedAt  pgtype.Timestamptz
+	EmergencyExpiresAt   pgtype.Timestamptz
+	EmergencyRevokedAt   pgtype.Timestamptz
+}
+
+type RelayBudgetAudit struct {
+	ID          int64
+	AccountID   string
+	RequestID   pgtype.UUID
+	Actor       string
+	Action      string
+	UserID      pgtype.UUID
+	Reason      string
+	Result      string
+	BeforeState []byte
+	AfterState  []byte
+	CreatedAt   pgtype.Timestamptz
+}
+
+type RelayBudgetCredential struct {
+	AccountID     string
+	Username      string
+	Token         pgtype.UUID
+	CreatedAt     pgtype.Timestamptz
+	ExpiresAt     pgtype.Timestamptz
+	QueuedAt      pgtype.Timestamptz
+	NextAttemptAt pgtype.Timestamptz
+	Attempts      int32
+	RevokedAt     pgtype.Timestamptz
+}
+
+type RelayBudgetSession struct {
+	Token              pgtype.UUID
+	AccountID          string
+	SessionID          string
+	UserID             pgtype.UUID
+	PeriodStart        pgtype.Timestamptz
+	Mode               string
+	ReservedAt         pgtype.Timestamptz
+	ActivatedAt        pgtype.Timestamptz
+	Deadline           pgtype.Timestamptz
+	EmergencyExpiresAt pgtype.Timestamptz
+	Username           *string
+	ClosedAt           pgtype.Timestamptz
+	CloseReason        *string
+}
+
+type RelayBudgetState struct {
+	AccountID      string
+	PeriodStart    pgtype.Timestamptz
+	PeriodEnd      pgtype.Timestamptz
+	HighWaterBytes int64
+	OutageSince    pgtype.Timestamptz
+}
+
 type TotpRecoveryCode struct {
 	ID        pgtype.UUID
 	UserID    pgtype.UUID
 	CodeHash  []byte
 	UsedAt    pgtype.Timestamptz
 	CreatedAt pgtype.Timestamptz
+}
+
+type TurnUsageSnapshot struct {
+	AccountID   string
+	PeriodStart pgtype.Timestamptz
+	Snapshot    []byte
 }
 
 type User struct {

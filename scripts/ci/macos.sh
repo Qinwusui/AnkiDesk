@@ -14,8 +14,22 @@ for suite in login_item_test trackpad_mac viewport_mac; do
     HOME="$w/home" "$w/bin/$suite"
 done
 clang++ -std=c++20 -fobjc-arc -fsyntax-only native/agent/tray_mac.mm
+# The proxy layer used by the TURN bridge includes libsodium. Reuse the
+# packaging lock file, including its SHA-256, even on test-only PR builds.
+python3 -B - "$w" <<'PYTHON'
+from pathlib import Path
+import json, runpy, sys
+helper = runpy.run_path('scripts/ci/desktop-deps.py')
+name = 'deps/libsodium-1.0.21.tar.gz'
+helper['fetch'](Path(sys.argv[1]).resolve(), name, json.loads(helper['LOCK'].read_text())['common'][name])
+PYTHON
+tar -xzf "$w/deps/libsodium-1.0.21.tar.gz" -C "$w/deps"
+(
+    cd "$w/deps/libsodium-1.0.21"
+    ./configure --disable-shared --enable-static > "$w/sodium-configure.log"
+)
 # Test the actual production origin allowlist against a reserved test host.
-clang++ -std=c++20 native/tests/turn_tls_test.cpp -lcurl -o "$w/bin/turn_tls"
+clang++ -std=c++20 -I"$w/deps/libsodium-1.0.21/src/libsodium/include" native/tests/turn_tls_test.cpp -lcurl -o "$w/bin/turn_tls"
 "$w/bin/turn_tls"
 
 qt=$w/qt/mac_x64

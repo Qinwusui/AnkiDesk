@@ -119,12 +119,12 @@ func (s *stubDevices) Offline(_ context.Context, userID, deviceID string) error 
 
 type stubTURN struct{}
 
-func (stubTURN) IssueCredentials(sessionID string, _ time.Duration) *signalv1.IceServer {
+func (stubTURN) Issue(_ context.Context, sessionID string, _ time.Duration, _ bool) (*signalv1.IceServer, error) {
 	return &signalv1.IceServer{
 		Urls:       []string{"turn:127.0.0.1:5349?transport=udp"},
 		Username:   "exp:" + sessionID,
 		Credential: "cred",
-	}
+	}, nil
 }
 
 func dialAndHello(t *testing.T, url, token, devID string, priv ed25519.PrivateKey) *websocket.Conn {
