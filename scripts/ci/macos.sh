@@ -20,8 +20,10 @@ python3 -B - "$w" <<'PYTHON'
 from pathlib import Path
 import json, runpy, sys
 helper = runpy.run_path('scripts/ci/desktop-deps.py')
-name = 'deps/libsodium-1.0.21.tar.gz'
-helper['fetch'](Path(sys.argv[1]).resolve(), name, json.loads(helper['LOCK'].read_text())['common'][name])
+work = Path(sys.argv[1]).resolve()
+common = json.loads(helper['LOCK'].read_text())['common']
+for name in ('deps/libsodium-1.0.21.tar.gz', 'deps/prefix/include/nlohmann/json.hpp'):
+    helper['fetch'](work, name, common[name])
 PYTHON
 tar -xzf "$w/deps/libsodium-1.0.21.tar.gz" -C "$w/deps"
 (
@@ -35,7 +37,7 @@ clang++ -std=c++20 -I"$w/deps/libsodium-1.0.21/src/libsodium/include" native/tes
 # Test CPace mutual proof, capability negotiation (including secure_attention) and account validation.
 clang++ -std=c++20 -Wall -Wextra -Werror -I"$w/deps/libsodium-1.0.21/src/libsodium/include" native/tests/control_test.cpp "$w/deps/libsodium-1.0.21/src/libsodium/.libs/libsodium.a" -o "$w/bin/control_test"
 "$w/bin/control_test"
-clang++ -std=c++20 -Wall -Wextra -Werror -I"$w/deps/libsodium-1.0.21/src/libsodium/include" native/tests/account_test.cpp "$w/deps/libsodium-1.0.21/src/libsodium/.libs/libsodium.a" -o "$w/bin/account_test"
+clang++ -std=c++20 -Wall -Wextra -Werror -I"$w/deps/libsodium-1.0.21/src/libsodium/include" -I"$w/deps/prefix/include" native/tests/account_test.cpp "$w/deps/libsodium-1.0.21/src/libsodium/.libs/libsodium.a" -o "$w/bin/account_test"
 "$w/bin/account_test"
 
 qt=$w/qt/mac_x64
