@@ -658,9 +658,13 @@ static void run(Json &init) {
 #endif
     ) {
         auto &urls = init.at("ice");
+#ifdef AD_PATTERN_ONLY
         const bool mixed = init.value("mixedLabIce", false);
         require(urls.is_array() && (mixed ? (!relay && init.at("loopback").get<bool>() && urls.size() == 2)
                                           : ((relay || init.value("routeProbe", false)) && urls.size() == 1)));
+#else
+        require(urls.is_array() && relay && urls.size() == 1);
+#endif
         auto &url = urls.back().at("url");
         bridgeOrigin = url.get<std::string>();
 #ifdef AD_PATTERN_ONLY

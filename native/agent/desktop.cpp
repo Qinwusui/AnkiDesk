@@ -439,7 +439,7 @@ void DesktopSession::start(wire::View grant) {
     const bool useProxy = ui.proxyActive();
     if (useProxy && !tlsIce.empty()) {
         relay = true;
-        ice = std::move(tlsIce);
+        ice.push_back(std::move(tlsIce.front()));
     } else {
         if (!loopback)
             for (auto &entry : servers(grant, 1, false))
