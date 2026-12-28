@@ -76,6 +76,8 @@ int main() {
         NSPopUpButton *shortcuts = nil;
         NSButton *clipBtn = nil;
         NSButton *fileBtn = nil;
+        NSButton *padBtn = nil;
+        NSButton *dragBtn = nil;
         NSButton *disconnectBtn = nil;
         NSTextField *statusField = nil;
         for (NSView *sub in area.subviews) {
@@ -98,12 +100,20 @@ int main() {
                     clipBtn = b;
                 else if ([b.title isEqual:@"发文件"])
                     fileBtn = b;
+                else if (b.action == @selector(togglePad:))
+                    padBtn = b;
+                else if (b.action == @selector(togglePadDrag:))
+                    dragBtn = b;
                 else if ([b.title isEqual:@"断开"])
                     disconnectBtn = b;
             }
         }
-        assert(shortcuts && statusField && clipBtn && fileBtn && disconnectBtn);
+        assert(shortcuts && statusField && clipBtn && fileBtn && padBtn && dragBtn && disconnectBtn);
         assert(clipBtn.hidden && fileBtn.hidden && !disconnectBtn.hidden);
+        assert(clipBtn.imagePosition == NSImageOnly && fileBtn.imagePosition == NSImageOnly &&
+               padBtn.imagePosition == NSImageOnly);
+        assert(dragBtn.imagePosition == NSImageLeft && dragBtn.imageHugsTitle &&
+               disconnectBtn.imagePosition == NSImageLeft && disconnectBtn.imageHugsTitle);
         // Set drop files and clipboard toggle callbacks and verify toolbar visibility + hitTest.
         size_t droppedCount = 0;
         [area setDropFiles:[&](const std::vector<std::string> &paths) { droppedCount += paths.size(); }];
@@ -133,9 +143,21 @@ int main() {
         NSPoint clipInSuper = [area convertPoint:clipCenter toView:area.superview];
         assert([area hitTest:clipInSuper] == clipBtn);
         assert([clipBtn sendAction:clipBtn.action to:clipBtn.target]);
-        assert(!lastClip && clipToggles == 1 && [clipBtn.title isEqual:@"剪贴板: 停"]);
+        assert(!lastClip && clipToggles == 1 && [clipBtn.title isEqual:@"剪贴板: 停"] &&
+               clipBtn.imagePosition == NSImageOnly);
         [area updateClipboardState:YES];
-        assert([clipBtn.title isEqual:@"剪贴板: 开"]);
+        assert([clipBtn.title isEqual:@"剪贴板: 开"] && clipBtn.imagePosition == NSImageOnly);
+        [area setPadEnabled:YES];
+        assert(padBtn.imagePosition == NSImageOnly && dragBtn.imagePosition == NSImageLeft);
+        assert([dragBtn sendAction:dragBtn.action to:dragBtn.target]);
+        assert([dragBtn.title isEqual:@"松开"] && dragBtn.imagePosition == NSImageLeft);
+        assert([dragBtn sendAction:dragBtn.action to:dragBtn.target]);
+        assert([dragBtn.title isEqual:@"拖动"] && dragBtn.imagePosition == NSImageLeft);
+        assert(received.size() == 2 && std::get<ad::input::Button>(received[0]).down &&
+               !std::get<ad::input::Button>(received[1]).down);
+        received.clear();
+        [area setPadEnabled:NO];
+        assert(padBtn.imagePosition == NSImageOnly);
         // Verify collapse -> handle hitTest -> expand.
         [area collapseToolbarIfAway:nil];
         assert(pill.hidden && !handle.hidden);

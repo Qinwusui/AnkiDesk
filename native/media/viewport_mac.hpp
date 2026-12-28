@@ -88,6 +88,14 @@
 - (BOOL)isDarkToolbar {
     return ad::theme::isDark();
 }
+- (void)setButton:(NSButton *)btn title:(NSString *)title imageOnly:(BOOL)only {
+    if (!btn)
+        return;
+    btn.title = title;
+    btn.imagePosition = only ? NSImageOnly : NSImageLeft;
+    btn.imageHugsTitle = YES;
+    [btn setAccessibilityLabel:title];
+}
 - (void)styleSymbol:(NSButton *)btn name:(NSString *)symbol imageOnly:(BOOL)only {
     if (@available(macOS 11.0, *)) {
         NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:btn.title];
@@ -110,12 +118,19 @@
             }
             btn.imagePosition = only ? NSImageOnly : NSImageLeft;
             btn.imageHugsTitle = YES;
+            [btn setAccessibilityLabel:btn.title];
         }
     }
 }
 - (void)styleButton:(NSButton *)btn tone:(int)tone {
     if (!btn)
         return;
+    if (btn == clipButton || btn == fileButton || btn == padButton)
+        btn.imagePosition = NSImageOnly;
+    else if (btn == dragButton || btn == disconnectButton) {
+        btn.imagePosition = NSImageLeft;
+        btn.imageHugsTitle = YES;
+    }
     const BOOL dark = [self isDarkToolbar];
     btn.wantsLayer = YES;
     btn.layer.borderWidth = 1.0;
@@ -177,11 +192,11 @@
     [self applyToolbarTheme];
 }
 - (NSButton *)makePillButton:(NSString *)title width:(CGFloat)width action:(SEL)sel danger:(BOOL)danger {
-    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, width, 30)];
+    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, width, 32)];
     btn.title = title;
     btn.bordered = NO;
     btn.wantsLayer = YES;
-    btn.layer.cornerRadius = 15;
+    btn.layer.cornerRadius = 16;
     btn.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     btn.target = self;
     btn.action = sel;
@@ -199,9 +214,9 @@
     [toolbarHandle addGestureRecognizer:expand];
     [self addSubview:toolbarHandle];
 
-    toolbarPill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 520, 44)];
+    toolbarPill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 560, 46)];
     toolbarPill.wantsLayer = YES;
-    toolbarPill.layer.cornerRadius = 22;
+    toolbarPill.layer.cornerRadius = 23;
     toolbarPill.layer.borderWidth = 1.0;
 
     statusLabel = [NSTextField labelWithString:@"连接中"];
@@ -221,7 +236,7 @@
     fileButton.hidden = YES;
     [toolbarPill addSubview:fileButton];
 
-    disconnectButton = [self makePillButton:@"断开" width:80 action:@selector(onDisconnect:) danger:YES];
+    disconnectButton = [self makePillButton:@"断开" width:86 action:@selector(onDisconnect:) danger:YES];
     disconnectButton.toolTip = @"断开远程会话";
     [self styleSymbol:disconnectButton name:@"phone.down.fill" imageOnly:NO];
     [toolbarPill addSubview:disconnectButton];
@@ -237,10 +252,10 @@
     toolbarHandle.frame = NSMakeRect(std::round((W - 76) * 0.5), 4, 76, 7);
 
     auto fitWidth = [](NSButton *b, CGFloat minW) -> CGFloat {
-        return b ? std::max(minW, std::ceil(b.fittingSize.width) + 22.0) : minW;
+        return b ? std::max(minW, std::ceil(b.fittingSize.width) + 26.0) : minW;
     };
-    const CGFloat dragW = fitWidth(dragButton, 78.0);
-    const CGFloat discW = fitWidth(disconnectButton, 80.0);
+    const CGFloat dragW = fitWidth(dragButton, 84.0);
+    const CGFloat discW = fitWidth(disconnectButton, 86.0);
 
     // Truncate the changing metrics before splitting off the control group;
     // never push just the disconnect button into a row of its own.
@@ -248,10 +263,10 @@
         NSView *view;
         CGFloat width, height;
     };
-    const CGFloat gap = 8.0, padX = 14.0, rowH = 44.0;
-    Slot items[] = {{remoteDisplays, 128, 26}, {statusLabel, 0, 18}, {clipButton, 34, 30},
-                    {fileButton, 34, 30}, {shortcutMenu, 98, 26}, {padButton, 34, 30},
-                    {dragButton, dragW, 30}, {disconnectButton, discW, 30}};
+    const CGFloat gap = 10.0, padX = 16.0, rowH = 46.0;
+    Slot items[] = {{remoteDisplays, 128, 28}, {statusLabel, 0, 18}, {clipButton, 34, 32},
+                    {fileButton, 34, 32}, {shortcutMenu, 104, 28}, {padButton, 34, 32},
+                    {dragButton, dragW, 32}, {disconnectButton, discW, 32}};
     CGFloat fixed = padX * 2.0 - gap, controls = 0;
     for (const auto &slot : items) {
         if (slot.view && !slot.view.hidden) {
@@ -261,8 +276,10 @@
         }
     }
     const CGFloat limit = W - 16.0;
-    const bool split = limit < fixed + 110.0;
-    const CGFloat available = std::clamp(limit - fixed + (split ? controls : 0), 110., 220.);
+    const bool split = limit < fixed + 80.0;
+    const CGFloat maxStatus = std::clamp(limit - fixed + (split ? controls : 0), 80., 210.);
+    const CGFloat idealStatus = statusLabel ? std::ceil(statusLabel.fittingSize.width) + 8.0 : 80.0;
+    const CGFloat available = std::clamp(idealStatus, 64., maxStatus);
     CGFloat x = padX, y = 0, totalW = 0;
     for (auto &slot : items) {
         NSView *v = slot.view;
@@ -278,7 +295,7 @@
         x += slot.width + gap;
         totalW = std::max(totalW, x - gap + padX);
     }
-    toolbarPill.layer.cornerRadius = y > 0 ? 16.0 : 22.0;
+    toolbarPill.layer.cornerRadius = y > 0 ? 16.0 : 23.0;
     toolbarPill.frame = NSMakeRect(std::round((W - totalW) * 0.5), 8, totalW, y + rowH);
     if (y == rowH && padButton && padButton.frame.origin.y >= rowH) {
         const CGFloat offset = std::round((totalW - (controls - gap) - padX * 2.0) / 2.0);
@@ -335,7 +352,7 @@
 }
 - (void)onToggleClipboard:(id)sender {
     clipboardAutoOn = !clipboardAutoOn;
-    clipButton.title = clipboardAutoOn ? @"剪贴板: 开" : @"剪贴板: 停";
+    [self setButton:clipButton title:(clipboardAutoOn ? @"剪贴板: 开" : @"剪贴板: 停") imageOnly:YES];
     clipButton.toolTip = clipboardAutoOn ? @"双向剪贴板同步：开" : @"双向剪贴板同步：停";
     [self styleButton:clipButton tone:clipboardAutoOn ? 1 : 2];
     if (toggleClipboard)
@@ -389,7 +406,7 @@
 - (void)setClipboardToggle:(std::function<void(bool)>)cb initial:(BOOL)enabled {
     toggleClipboard = std::move(cb);
     clipboardAutoOn = enabled;
-    clipButton.title = enabled ? @"剪贴板: 开" : @"剪贴板: 停";
+    [self setButton:clipButton title:(enabled ? @"剪贴板: 开" : @"剪贴板: 停") imageOnly:YES];
     clipButton.toolTip = enabled ? @"双向剪贴板同步：开" : @"双向剪贴板同步：停";
     [self styleButton:clipButton tone:enabled ? 1 : 2];
     clipButton.hidden = !bool(toggleClipboard);
@@ -397,7 +414,7 @@
 }
 - (void)updateClipboardState:(BOOL)autoEnabled {
     clipboardAutoOn = autoEnabled;
-    clipButton.title = autoEnabled ? @"剪贴板: 开" : @"剪贴板: 停";
+    [self setButton:clipButton title:(autoEnabled ? @"剪贴板: 开" : @"剪贴板: 停") imageOnly:YES];
     clipButton.toolTip = autoEnabled ? @"双向剪贴板同步：开" : @"双向剪贴板同步：停";
     [self styleButton:clipButton tone:autoEnabled ? 1 : 2];
 }
@@ -740,8 +757,10 @@
     dragButton.enabled = control;
     dragButton.hidden = !padEnabled;
     NSString *title = pad.dragging() ? @"松开" : @"拖动";
-    if (![dragButton.title isEqual:title])
-        dragButton.title = title;
+    if (![dragButton.title isEqual:title]) {
+        [self setButton:dragButton title:title imageOnly:NO];
+        [self layoutToolbar];
+    }
     [self styleButton:dragButton tone:pad.dragging() ? 1 : 0];
     const BOOL visible = control && padEnabled && !NSIsEmptyRect(self.bounds);
     if (screenPad.enabled != visible)
@@ -791,7 +810,7 @@
 - (void)setPadEnabled:(BOOL)value {
     [self cancelPad];
     padEnabled = value;
-    padButton.title = value ? @"触控板：开" : @"触控板：关";
+    [self setButton:padButton title:(value ? @"触控板：开" : @"触控板：关") imageOnly:YES];
     padButton.toolTip = value ? @"虚拟触控板：开（单指移动、轻点左键、双指滚动/捏合）"
                               : @"虚拟触控板：关（点击开启）";
     [self styleButton:padButton tone:value ? 1 : 0];
@@ -832,7 +851,7 @@
     padButton = [self makePillButton:@"触控板" width:34 action:@selector(togglePad:) danger:NO];
     [self styleSymbol:padButton name:@"hand.point.up.left" imageOnly:YES];
     padButton.toolTip = @"虚拟触控板：单指移动、轻点左键、长按或双指轻点右键、轻点两次后拖动、双指滚动或捏合缩放";
-    dragButton = [self makePillButton:@"拖动" width:78 action:@selector(togglePadDrag:) danger:NO];
+    dragButton = [self makePillButton:@"拖动" width:84 action:@selector(togglePadDrag:) danger:NO];
     [self styleSymbol:dragButton name:@"hand.tap" imageOnly:NO];
     dragButton.toolTip = @"按住远端左键，滑动移动指针，轻点或按「松开」结束";
     [toolbarPill addSubview:padButton];
@@ -861,7 +880,7 @@
                    name:NSWindowWillCloseNotification
                  object:self.window];
 
-    shortcutMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 98, 26) pullsDown:YES];
+    shortcutMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 104, 28) pullsDown:YES];
     shortcutMenu.controlSize = NSControlSizeSmall;
     shortcutMenu.target = self;
     shortcutMenu.action = @selector(chooseShortcut:);
