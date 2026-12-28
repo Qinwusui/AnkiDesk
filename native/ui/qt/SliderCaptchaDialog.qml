@@ -80,7 +80,7 @@ Rectangle {
                 }
                 Image {
                     x: dlg.dragX
-                    y: dlg.captchaState ? dlg.captchaState.y : 0
+                    y: dlg.hasChallenge ? dlg.captchaState.y : 0
                     width: dlg.pieceSz; height: dlg.pieceSz
                     visible: dlg.hasChallenge
                     source: dlg.hasChallenge ? ("data:image/png;base64," + dlg.captchaState.piecePng) : ""
