@@ -92,6 +92,8 @@ int main() {
                 statusField = (NSTextField *)sub;
             else if ([sub isKindOfClass:NSButton.class]) {
                 NSButton *b = (NSButton *)sub;
+                assert(![b.title containsString:@"仅查看"] && ![b.title containsString:@"控制中"] &&
+                       ![b.title containsString:@"启用控制"]);
                 if ([b.title hasPrefix:@"剪贴板"])
                     clipBtn = b;
                 else if ([b.title isEqual:@"发文件"])
@@ -115,6 +117,17 @@ int main() {
         assert(!clipBtn.hidden && !fileBtn.hidden);
         [area updateToolbarMetrics:@"1080p 60fps · 12ms · 直连"];
         assert([statusField.stringValue isEqual:@"1080p 60fps · 12ms · 直连"]);
+        // Verify toolbar layout hygiene: no overlapping visible subviews, generous icon/text padding.
+        assert(clipBtn.frame.size.width >= 32 && fileBtn.frame.size.width >= 32);
+        assert(disconnectBtn.frame.size.width >= disconnectBtn.fittingSize.width + 12);
+        std::vector<NSRect> visibleFrames;
+        for (NSView *sub in pill.subviews) {
+            if (!sub.hidden)
+                visibleFrames.push_back(sub.frame);
+        }
+        for (size_t a = 0; a < visibleFrames.size(); ++a)
+            for (size_t b = a + 1; b < visibleFrames.size(); ++b)
+                assert(!NSIntersectsRect(visibleFrames[a], visibleFrames[b]));
         NSPoint clipCenter = [area convertPoint:NSMakePoint(NSMidX(clipBtn.bounds), NSMidY(clipBtn.bounds))
                                        fromView:clipBtn];
         NSPoint clipInSuper = [area convertPoint:clipCenter toView:area.superview];
@@ -155,7 +168,7 @@ int main() {
                                    isARepeat:NO
                                      keyCode:code];
         };
-        auto toggle = [&] { [area keyDown:key(100, 0)]; };
+        auto pressF8 = [&] { [area keyDown:key(100, 0)]; };
         // Test the paste callback without reading file URLs from the user's pasteboard.
         [area setDropFiles:nullptr];
         unsigned pastes = 0;
@@ -192,28 +205,31 @@ int main() {
                std::get<ad::input::Key>(received[7]).usage == 4 &&
                !std::get<ad::input::Key>(received[9]).down);
         [area mouseDown:pointer(NSEventTypeLeftMouseDown, 200, 200)];
-        // Explicit F8 pause keeps control off even after regaining focus.
-        toggle();
-        assert(![area controlling] && received.size() == 12 && !std::get<ad::input::Button>(received.back()).down);
+        // F8 forwards to remote peer instead of toggling view-only mode.
+        pressF8();
+        assert([area controlling] && received.size() == 12 &&
+               std::get<ad::input::Key>(received.back()).usage == 0x41 &&
+               std::get<ad::input::Key>(received.back()).down);
+        // Losing focus releases held inputs; regaining focus auto-resumes control.
         win.focused = NO;
         [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResignKeyNotification
                                                             object:win];
+        assert(![area controlling] && received.size() == 14 &&
+               !std::get<ad::input::Key>(received[12]).down &&
+               !std::get<ad::input::Button>(received[13]).down);
+        [area insertText:@"not sent" replacementRange:NSMakeRange(0, 0)];
+        assert(received.size() == 14);
         win.focused = YES;
         [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidBecomeKeyNotification
                                                             object:win];
-        assert(![area controlling]);
-        [area insertText:@"not sent" replacementRange:NSMakeRange(0, 0)];
-        assert(received.size() == 12);
-        // Pressing F8 resumes control and allows regaining focus automatically again.
-        toggle();
         assert([area controlling]);
         [area mouseDown:pointer(NSEventTypeLeftMouseDown, 400, 300)];
-        assert(received.size() == 13);
+        assert(received.size() == 15);
         [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeScreenNotification
                                                             object:win];
-        assert(received.size() == 14 && !std::get<ad::input::Button>(received.back()).down);
-        [area insertText:@"inactive" replacementRange:NSMakeRange(0, 0)];
-        assert(received.size() == 14);
+        assert(received.size() == 16 && !std::get<ad::input::Button>(received.back()).down && [area controlling]);
+        [area insertText:@"active" replacementRange:NSMakeRange(0, 0)];
+        assert(received.size() == 17);
         namespace i = ad::input;
         auto press = [&] { [area mouseDown:pointer(NSEventTypeLeftMouseDown, 400, 300)]; };
         auto post = [&](NSNotificationName name) {
@@ -224,35 +240,30 @@ int main() {
                                                                  object:NSApp]];
         };
         auto pinch = (NSEvent *)(id)[PinchFixture new];
-        toggle();
         [area magnifyWithEvent:pinch];
         assert(surface.frame.size.width == 1600);
         press();
         [area keyDown:key(123, 0)];
         [area setMarkedText:@"pin" selectedRange:NSMakeRange(0, 3) replacementRange:NSMakeRange(0, 0)];
-        assert(received.size() == 16 && std::get<i::Key>(received.back()).down && area.hasMarkedText);
+        assert(received.size() == 19 && std::get<i::Key>(received.back()).down && area.hasMarkedText);
         post(NSWindowDidChangeBackingPropertiesNotification);
-        assert(!area.hasMarkedText && !area.controlling && received.size() == 18);
-        assert(!std::get<i::Key>(received[16]).down && !std::get<i::Button>(received[17]).down);
+        assert(!area.hasMarkedText && area.controlling && received.size() == 21);
+        assert(!std::get<i::Key>(received[19]).down && !std::get<i::Button>(received[20]).down);
         assert(surface.frame.size.width == 800);
-        toggle();
         press();
         [area videoSizeChanged:CGSizeMake(1080, 1920)];
-        assert(!area.controlling && received.size() == 20 && !std::get<i::Button>(received.back()).down);
-        press();
-        toggle();
+        assert(area.controlling && received.size() == 23 && !std::get<i::Button>(received.back()).down);
         [area mouseDown:pointer(NSEventTypeLeftMouseDown, 50, 300)];
-        assert(received.size() == 20);
+        assert(received.size() == 23);
         press();
         auto center = std::get<i::Button>(received.back()).point;
-        assert(received.size() == 21 && center.x == .5f && center.y == .5f);
+        assert(received.size() == 24 && center.x == .5f && center.y == .5f);
         [area videoSizeChanged:CGSizeMake(NAN, 1920)];
         [area videoSizeChanged:CGSizeMake(720, 1280)];
-        assert(area.controlling && received.size() == 21);
+        assert(area.controlling && received.size() == 24);
         [area videoSizeChanged:CGSizeMake(1920, 1080)];
-        assert(!area.controlling && received.size() == 22 && !std::get<i::Button>(received.back()).down);
+        assert(area.controlling && received.size() == 25 && !std::get<i::Button>(received.back()).down);
         assert(!win.visible && NSScreen.screens.count);
-        toggle();
         press();
         win.interceptPlacement = YES;
         NSRect missing = NSMakeRect(-200000, 200000, 1500, 1300);
@@ -260,7 +271,7 @@ int main() {
         win.simulateMini = YES;
         topology();
         [area repairPlacement];
-        assert(!win.placements && !area.controlling && received.size() == 24);
+        assert(!win.placements && !area.controlling && received.size() == 27);
         win.simulateMini = NO;
         post(NSWindowDidDeminiaturizeNotification);
         win.simulateResize = YES;
@@ -268,7 +279,6 @@ int main() {
         assert(!win.placements);
         win.simulateResize = NO;
         post(NSWindowDidEndLiveResizeNotification);
-        toggle();
         [area performKeyEquivalent:key(9, NSEventModifierFlagCommand)];
         [area magnifyWithEvent:pinch];
         assert(!area.controlling && pastes == 1 && surface.frame.size.width == 800);
@@ -277,18 +287,17 @@ int main() {
         BOOL contained = NO;
         for (NSScreen *screen in NSScreen.screens)
             contained |= NSContainsRect(screen.visibleFrame, win.proposed);
-        assert(contained && win.placements == 1 && !area.controlling);
+        assert(contained && win.placements == 1 && area.controlling);
         win.simulateFullscreen = YES;
         win.proposed = NSScreen.screens.firstObject.frame;
         topology();
         [area repairPlacement];
-        toggle();
         assert(win.placements == 1 && area.controlling);
         win.simulateFullscreen = NO;
         win.proposed = missing;
         post(NSWindowDidExitFullScreenNotification);
         [area repairPlacement];
-        assert(win.placements == 2 && !area.controlling && received.size() == 24);
+        assert(win.placements == 2 && area.controlling && received.size() == 27);
         win.proposed = missing;
         post(NSWindowDidChangeScreenNotification);
         [area repairPlacement];
@@ -303,58 +312,56 @@ int main() {
             assert(done);
         };
         drain();
-        toggle();
         press();
         [area enqueueVideoSize:CGSizeMake(1280, 720) remapped:NO forSurface:surface];
         assert(area.controlling);
         [area mouseUp:pointer(NSEventTypeLeftMouseUp, 400, 300)];
         drain();
-        assert(area.controlling && received.size() == 26 && !std::get<i::Button>(received.back()).down);
+        assert(area.controlling && received.size() == 29 && !std::get<i::Button>(received.back()).down);
         press();
         [area enqueueVideoSize:CGSizeMake(720, 1280) remapped:YES forSurface:surface];
         [area enqueueVideoSize:CGSizeMake(1280, 720) remapped:YES forSurface:surface];
         [area mouseUp:pointer(NSEventTypeLeftMouseUp, 300, 200)];
         [area mouseMoved:pointer(NSEventTypeMouseMoved, 300, 200)];
-        assert(received.size() == 27 && !area.controlling);
         drain();
         auto up = std::get<i::Button>(received.back());
-        assert(!area.controlling && received.size() == 28 && !up.down && up.point.x == .5f);
+        assert(area.controlling && !up.down && up.point.x == .5f);
         assert(surface.frame.size.width == 800);
+        const auto afterRemap = received.size();
         [area enqueueVideoSize:CGSizeMake(720, 1280) remapped:YES forSurface:[NSView new]];
-        toggle();
         drain();
-        assert(!area.controlling && received.size() == 28 && surface.frame.size.width == 800);
-        assert([shortcuts isKindOfClass:NSPopUpButton.class] && !shortcuts.enabled &&
+        assert(area.controlling && received.size() == afterRemap && surface.frame.size.width == 800);
+        assert([shortcuts isKindOfClass:NSPopUpButton.class] && shortcuts.enabled &&
                shortcuts.action == @selector(chooseShortcut:) && shortcuts.target == area);
         assert(shortcuts.numberOfItems == 15 && [[shortcuts itemAtIndex:0].title isEqual:@"发送按键"]);
         auto choose = [&](NSInteger tag) {
             assert([shortcuts selectItemWithTag:tag]);
             assert([shortcuts sendAction:shortcuts.action to:shortcuts.target]);
         };
-        choose(1);
-        assert(received.size() == 28);
-        toggle();
-        assert(shortcuts.enabled);
         for (int tag = 1; tag <= 3; ++tag) {
             choose(tag);
             assert(std::get<i::System>(received.back()).action == unsigned(tag));
         }
-        assert(received.size() == 31);
+        assert(received.size() == afterRemap + 3);
         choose(7); // Remote Ctrl+V must not ask the local file-paste provider.
-        assert(pastes == 1 && received.size() == 35 && std::get<i::Key>(received[31]).usage == 0xe0 &&
-               std::get<i::Key>(received[32]).usage == 25 && !std::get<i::Key>(received[34]).down);
+        assert(pastes == 1 && received.size() == afterRemap + 7 &&
+               std::get<i::Key>(received[afterRemap + 3]).usage == 0xe0 &&
+               std::get<i::Key>(received[afterRemap + 4]).usage == 25 &&
+               !std::get<i::Key>(received[afterRemap + 6]).down);
         [area setMarkedText:@"pin" selectedRange:NSMakeRange(0, 3) replacementRange:NSMakeRange(0, 0)];
         choose(1);
         [area unmarkText];
         win.focused = NO;
         choose(2);
         win.focused = YES;
-        assert(received.size() == 35);
+        assert(received.size() == afterRemap + 7);
         [area setSuspended:YES];
         choose(3);
+        assert(!shortcuts.enabled && received.size() == afterRemap + 7);
         [area setSuspended:NO];
+        assert(shortcuts.enabled && [area controlling]);
         choose(4);
-        assert(!shortcuts.enabled && received.size() == 35);
+        assert(shortcuts.enabled && received.size() > afterRemap + 7);
         unsigned chosen = 0;
         [area displayMenu:2 index:0 choose:[&](unsigned mask) { chosen = mask; }];
         NSPopUpButton *screens = nil;

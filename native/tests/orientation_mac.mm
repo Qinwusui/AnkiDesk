@@ -137,8 +137,6 @@ void exercise(NSString *codec) {
                 view->rawHeight == height);
         require(std::abs(r.size.width - (portrait ? 337.5 : 800.)) < .01 &&
                 std::abs(r.size.height - (portrait ? 600. : 450.)) < .01);
-        require(!area.controlling);
-        [area toggleControl:nil];
         require(area.controlling);
         auto point = [&](double x, double y) {
             return [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(x, y)

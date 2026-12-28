@@ -17,7 +17,7 @@
     std::function<void(bool)> toggleClipboard;
     NSView *toolbarPill, *toolbarHandle;
     NSTextField *statusLabel;
-    NSButton *action, *clipButton, *fileButton, *disconnectButton;
+    NSButton *clipButton, *fileButton, *disconnectButton;
     NSButton *padButton, *dragButton;
     ADPadCursor *padCursor;
     ADScreenPadRecognizer *screenPad;
@@ -26,7 +26,7 @@
     NSPopUpButton *localDisplays, *remoteDisplays, *shortcutMenu;
     NSTimer *toolbarTimer;
     NSOpenPanel *filePicker;
-    BOOL toolbarExpanded, clipboardAutoOn, userPausedControl, draggingFiles;
+    BOOL toolbarExpanded, clipboardAutoOn, controlEnabled, draggingFiles;
     NSTrackingArea *hoverArea;
     std::function<void(unsigned)> chooseDisplays;
     NSString *marked;
@@ -77,7 +77,7 @@
         videoSize = CGSizeMake(1920, 1080);
         clipboardAutoOn = YES;
         toolbarExpanded = YES;
-        userPausedControl = NO;
+        controlEnabled = NO;
         [self addSubview:surface];
         [self buildToolbar];
         [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
@@ -92,9 +92,24 @@
     if (@available(macOS 11.0, *)) {
         NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:btn.title];
         if (img) {
-            auto cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
-            btn.image = [img imageWithSymbolConfiguration:cfg];
+            auto cfg = [NSImageSymbolConfiguration configurationWithPointSize:12.5 weight:NSFontWeightMedium];
+            NSImage *styled = [img imageWithSymbolConfiguration:cfg];
+            if (!only && styled) {
+                NSSize sz = styled.size;
+                const CGFloat gap = 5.0;
+                NSImage *padded = [NSImage imageWithSize:NSMakeSize(sz.width + gap, sz.height)
+                                                 flipped:NO
+                                          drawingHandler:^BOOL(NSRect) {
+                    [styled drawInRect:NSMakeRect(0, 0, sz.width, sz.height)];
+                    return YES;
+                }];
+                [padded setTemplate:YES];
+                btn.image = padded;
+            } else {
+                btn.image = styled;
+            }
             btn.imagePosition = only ? NSImageOnly : NSImageLeft;
+            btn.imageHugsTitle = YES;
         }
     }
 }
@@ -156,19 +171,18 @@
     [self styleButton:disconnectButton tone:3];
     [self styleButton:padButton tone:padEnabled ? 1 : 0];
     [self styleButton:dragButton tone:pad.dragging() ? 1 : 0];
-    [self styleButton:action tone:[self controlling] ? 1 : 0];
 }
 - (void)viewDidChangeEffectiveAppearance {
     [super viewDidChangeEffectiveAppearance];
     [self applyToolbarTheme];
 }
 - (NSButton *)makePillButton:(NSString *)title width:(CGFloat)width action:(SEL)sel danger:(BOOL)danger {
-    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, width, 26)];
+    NSButton *btn = [[NSButton alloc] initWithFrame:NSMakeRect(0, 0, width, 30)];
     btn.title = title;
     btn.bordered = NO;
     btn.wantsLayer = YES;
-    btn.layer.cornerRadius = 13;
-    btn.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+    btn.layer.cornerRadius = 15;
+    btn.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     btn.target = self;
     btn.action = sel;
     [self styleButton:btn tone:danger ? 3 : 0];
@@ -185,29 +199,29 @@
     [toolbarHandle addGestureRecognizer:expand];
     [self addSubview:toolbarHandle];
 
-    toolbarPill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 460, 36)];
+    toolbarPill = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 520, 44)];
     toolbarPill.wantsLayer = YES;
-    toolbarPill.layer.cornerRadius = 18;
+    toolbarPill.layer.cornerRadius = 22;
     toolbarPill.layer.borderWidth = 1.0;
 
     statusLabel = [NSTextField labelWithString:@"连接中"];
-    statusLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    statusLabel.font = [NSFont monospacedDigitSystemFontOfSize:11.5 weight:NSFontWeightMedium];
     statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [toolbarPill addSubview:statusLabel];
 
-    clipButton = [self makePillButton:@"剪贴板: 开" width:32 action:@selector(onToggleClipboard:) danger:NO];
+    clipButton = [self makePillButton:@"剪贴板: 开" width:34 action:@selector(onToggleClipboard:) danger:NO];
     clipButton.toolTip = @"双向剪贴板同步：开";
     [self styleSymbol:clipButton name:@"doc.on.clipboard" imageOnly:YES];
     clipButton.hidden = YES;
     [toolbarPill addSubview:clipButton];
 
-    fileButton = [self makePillButton:@"发文件" width:32 action:@selector(onSendFile:) danger:NO];
+    fileButton = [self makePillButton:@"发文件" width:34 action:@selector(onSendFile:) danger:NO];
     fileButton.toolTip = @"发送文件或文件夹";
     [self styleSymbol:fileButton name:@"arrow.up.doc" imageOnly:YES];
     fileButton.hidden = YES;
     [toolbarPill addSubview:fileButton];
 
-    disconnectButton = [self makePillButton:@"断开" width:58 action:@selector(onDisconnect:) danger:YES];
+    disconnectButton = [self makePillButton:@"断开" width:80 action:@selector(onDisconnect:) danger:YES];
     disconnectButton.toolTip = @"断开远程会话";
     [self styleSymbol:disconnectButton name:@"phone.down.fill" imageOnly:NO];
     [toolbarPill addSubview:disconnectButton];
@@ -222,46 +236,54 @@
     const CGFloat W = self.bounds.size.width;
     toolbarHandle.frame = NSMakeRect(std::round((W - 76) * 0.5), 4, 76, 7);
 
+    auto fitWidth = [](NSButton *b, CGFloat minW) -> CGFloat {
+        return b ? std::max(minW, std::ceil(b.fittingSize.width) + 22.0) : minW;
+    };
+    const CGFloat dragW = fitWidth(dragButton, 78.0);
+    const CGFloat discW = fitWidth(disconnectButton, 80.0);
+
     // Truncate the changing metrics before splitting off the control group;
     // never push just the disconnect button into a row of its own.
     struct Slot {
         NSView *view;
         CGFloat width, height;
     };
-    Slot items[] = {{remoteDisplays, 118, 26}, {statusLabel, 0, 16}, {clipButton, 32, 28},
-                    {fileButton, 32, 28}, {shortcutMenu, 92, 26}, {padButton, 98, 28},
-                    {dragButton, 62, 28}, {action, 98, 28}, {disconnectButton, 58, 28}};
-    CGFloat fixed = 18, controls = 0;
+    const CGFloat gap = 8.0, padX = 14.0, rowH = 44.0;
+    Slot items[] = {{remoteDisplays, 128, 26}, {statusLabel, 0, 18}, {clipButton, 34, 30},
+                    {fileButton, 34, 30}, {shortcutMenu, 98, 26}, {padButton, 34, 30},
+                    {dragButton, dragW, 30}, {disconnectButton, discW, 30}};
+    CGFloat fixed = padX * 2.0 - gap, controls = 0;
     for (const auto &slot : items) {
         if (slot.view && !slot.view.hidden) {
-            fixed += slot.width + 6;
-            if (slot.view == padButton || slot.view == dragButton || slot.view == action || slot.view == disconnectButton)
-                controls += slot.width + 6;
+            fixed += slot.width + gap;
+            if (slot.view == padButton || slot.view == dragButton || slot.view == disconnectButton)
+                controls += slot.width + gap;
         }
     }
-    const CGFloat limit = W - 16;
-    const bool split = limit < fixed + 64;
-    const CGFloat available = std::clamp(limit - fixed + (split ? controls : 0), 64., 168.);
-    CGFloat x = 12, y = 0, totalW = 0;
+    const CGFloat limit = W - 16.0;
+    const bool split = limit < fixed + 110.0;
+    const CGFloat available = std::clamp(limit - fixed + (split ? controls : 0), 110., 220.);
+    CGFloat x = padX, y = 0, totalW = 0;
     for (auto &slot : items) {
         NSView *v = slot.view;
         if (!v || v.hidden)
             continue;
         if (v == statusLabel)
             slot.width = available;
-        if (x > 12 && ((split && v == padButton) || x + slot.width + 12 > limit)) {
-            x = 12;
-            y += 36;
+        if (x > padX && ((split && v == padButton) || x + slot.width + padX > limit)) {
+            x = padX;
+            y += rowH;
         }
-        v.frame = NSMakeRect(x, y + (36 - slot.height) / 2, slot.width, slot.height);
-        x += slot.width + 6;
-        totalW = std::max(totalW, x + 6);
+        v.frame = NSMakeRect(x, y + (rowH - slot.height) / 2.0, slot.width, slot.height);
+        x += slot.width + gap;
+        totalW = std::max(totalW, x - gap + padX);
     }
-    toolbarPill.frame = NSMakeRect(std::round((W - totalW) * 0.5), 8, totalW, y + 36);
-    if (y == 36 && padButton && padButton.frame.origin.y >= 36) {
-        const CGFloat offset = std::round((totalW - controls - 18) / 2);
+    toolbarPill.layer.cornerRadius = y > 0 ? 16.0 : 22.0;
+    toolbarPill.frame = NSMakeRect(std::round((W - totalW) * 0.5), 8, totalW, y + rowH);
+    if (y == rowH && padButton && padButton.frame.origin.y >= rowH) {
+        const CGFloat offset = std::round((totalW - (controls - gap) - padX * 2.0) / 2.0);
         for (auto &slot : items) {
-            if (slot.view && !slot.view.hidden && slot.view.frame.origin.y >= 36)
+            if (slot.view && !slot.view.hidden && slot.view.frame.origin.y >= rowH)
                 slot.view.frame = NSOffsetRect(slot.view.frame, offset, 0);
         }
     }
@@ -351,6 +373,7 @@
                 view->dropFiles(paths);
         }
         [view.window makeFirstResponder:view];
+        [view engageControl];
         [view scheduleToolbarCollapse];
     }];
 }
@@ -482,6 +505,8 @@
       }
       if (target && target == self->surface)
           [self videoSizeChanged:size];
+      if (!self->pendingMappings.load() && [self stableMapping])
+          [self engageControl];
     });
 }
 - (BOOL)stableMapping {
@@ -498,6 +523,8 @@
     }
     videoSize = size;
     [self applyView];
+    if ([self stableMapping])
+        [self engageControl];
 }
 - (void)applyView {
     if (!surface)
@@ -556,6 +583,8 @@
     [self lostFocus:nil];
     geometry.reset();
     [self applyView];
+    if ([self stableMapping])
+        [self engageControl];
 }
 - (void)repairPlacement {
     NSWindow *window = self.window;
@@ -590,6 +619,8 @@
         placing = NO;
     }
     [self applyView];
+    if ([self stableMapping])
+        [self engageControl];
 }
 - (void)refreshDisplays:(NSNotification *)note {
     if (note) {
@@ -607,6 +638,8 @@
                   [view repairPlacement];
               }
             });
+        } else if (!needsRepair && [self stableMapping]) {
+            [self engageControl];
         }
     }
     [localDisplays removeAllItems];
@@ -636,6 +669,7 @@
     [self lostFocus:nil];
     chooseDisplays([sender.selectedItem.representedObject unsignedIntValue]);
     [self.window makeFirstResponder:self];
+    [self engageControl];
     [self scheduleToolbarCollapse];
 }
 - (void)displayMenu:(unsigned)count index:(unsigned)index choose:(std::function<void(unsigned)>)choose {
@@ -758,6 +792,8 @@
     [self cancelPad];
     padEnabled = value;
     padButton.title = value ? @"触控板：开" : @"触控板：关";
+    padButton.toolTip = value ? @"虚拟触控板：开（单指移动、轻点左键、双指滚动/捏合）"
+                              : @"虚拟触控板：关（点击开启）";
     [self styleButton:padButton tone:value ? 1 : 0];
     [self refreshPad];
     [self layoutToolbar];
@@ -793,10 +829,10 @@
     [self handlePad:sender.sample first:sender.state == NSGestureRecognizerStateBegan mouse:NO];
 }
 - (void)installPad {
-    padButton = [self makePillButton:@"触控板" width:98 action:@selector(togglePad:) danger:NO];
-    [self styleSymbol:padButton name:@"hand.point.up.left" imageOnly:NO];
+    padButton = [self makePillButton:@"触控板" width:34 action:@selector(togglePad:) danger:NO];
+    [self styleSymbol:padButton name:@"hand.point.up.left" imageOnly:YES];
     padButton.toolTip = @"虚拟触控板：单指移动、轻点左键、长按或双指轻点右键、轻点两次后拖动、双指滚动或捏合缩放";
-    dragButton = [self makePillButton:@"拖动" width:62 action:@selector(togglePadDrag:) danger:NO];
+    dragButton = [self makePillButton:@"拖动" width:78 action:@selector(togglePadDrag:) danger:NO];
     [self styleSymbol:dragButton name:@"hand.tap" imageOnly:NO];
     dragButton.toolTip = @"按住远端左键，滑动移动指针，轻点或按「松开」结束";
     [toolbarPill addSubview:padButton];
@@ -825,11 +861,7 @@
                    name:NSWindowWillCloseNotification
                  object:self.window];
 
-    action = [self makePillButton:@"控制中" width:92 action:@selector(toggleControl:) danger:NO];
-    [self styleSymbol:action name:@"pause.circle" imageOnly:NO];
-    [toolbarPill addSubview:action];
-
-    shortcutMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 92, 22) pullsDown:YES];
+    shortcutMenu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 98, 26) pullsDown:YES];
     shortcutMenu.controlSize = NSControlSizeSmall;
     shortcutMenu.target = self;
     shortcutMenu.action = @selector(chooseShortcut:);
@@ -852,20 +884,17 @@
     }
     [toolbarPill addSubview:shortcutMenu];
     [self installPad];
-    userPausedControl = NO;
+    controlEnabled = YES;
     [self gainedFocus:nil];
 }
 - (void)engageControl {
-    if (!action || filePicker || userPausedControl || suspended || !self.window.isKeyWindow || ![self stableMapping])
+    if (!controlEnabled || filePicker || suspended || !self.window.isKeyWindow || ![self stableMapping])
         return;
     if (![self.window makeFirstResponder:self])
         return;
     remote.focus(true);
     [self refreshPad];
     shortcutMenu.enabled = remote.enabled();
-    action.title = @"控制中  F8";
-    [self styleButton:action tone:1];
-    [self styleSymbol:action name:@"pause.circle" imageOnly:NO];
     self.window.title = screenName ? [NSString stringWithFormat:@"AnkiDesk · %@", screenName]
                                    : @"AnkiDesk · 远程控制";
 }
@@ -879,34 +908,21 @@
     commandKeys.fill(false);
     shortcutMenu.enabled = NO;
     marked = nil;
-    if (!action)
+    if (!controlEnabled || suspended)
         return;
-    action.title = userPausedControl ? @"仅查看  F8" : @"启用控制  F8";
-    [self styleButton:action tone:0];
-    [self styleSymbol:action name:@"play.circle" imageOnly:NO];
-    if (!suspended)
-        self.window.title = screenName ? [NSString stringWithFormat:@"AnkiDesk · %@ · 仅查看", screenName]
-                                       : @"AnkiDesk · 远程控制（仅查看）";
+    self.window.title = screenName ? [NSString stringWithFormat:@"AnkiDesk · %@", screenName]
+                                   : @"AnkiDesk · 远程控制";
 }
 - (void)setSuspended:(BOOL)value {
     [self lostFocus:nil];
     value = value || !surface;
     suspended = value;
-    action.enabled = !value;
     remoteDisplays.enabled = !value;
-    self.window.title = value ? @"AnkiDesk · 数据中断，正在恢复" : @"AnkiDesk · 远程控制";
-}
-- (void)toggleControl:(id)sender {
-    if (!action || !self.window.isKeyWindow)
-        return;
-    if (remote.enabled()) {
-        userPausedControl = YES;
-        [self lostFocus:nil];
-    } else {
-        userPausedControl = NO;
+    self.window.title = value ? @"AnkiDesk · 数据中断，正在恢复"
+                              : (screenName ? [NSString stringWithFormat:@"AnkiDesk · %@", screenName]
+                                            : @"AnkiDesk · 远程控制");
+    if (!value)
         [self engageControl];
-    }
-    [self scheduleToolbarCollapse];
 }
 - (BOOL)remoteHealthy {
     return remote.good();
@@ -946,7 +962,7 @@
     shortcutMenu.target = nil;
     shortcutMenu.action = nil;
     shortcutMenu = nil;
-    action = nil;
+    controlEnabled = NO;
     chooseDisplays = {};
     remoteDisplays.target = nil;
     remoteDisplays.action = nil;
@@ -975,6 +991,8 @@
         std::abs(local.x - self.bounds.size.width * 0.5) <= 130) {
         [self expandToolbar];
     }
+    if (controlEnabled && ![self controlling])
+        [self engageControl];
     if (![self controlling] || padEnabled)
         return;
     auto p = [self location:e];
@@ -1083,11 +1101,6 @@
     return [super performKeyEquivalent:event];
 }
 - (void)keyDown:(NSEvent *)event {
-    if (action && event.keyCode == 100) {
-        if (!event.isARepeat)
-            [self toggleControl:nil];
-        return;
-    }
     if (![self controlling]) {
         if ([event.charactersIgnoringModifiers isEqual:@"0"]) {
             geometry.reset();
@@ -1211,6 +1224,8 @@
     [self applyView];
 }
 - (void)mouseDown:(NSEvent *)event {
+    if (controlEnabled && ![self controlling])
+        [self engageControl];
     if ([self controlling]) {
         if (padEnabled)
             [self mousePad:event];

@@ -619,6 +619,9 @@ static NSWindow *viewerWindow(DesktopEndpoint *ep) {
 #endif
     [w makeFirstResponder:ep.viewport];
     [w center];
+#ifndef AD_PATTERN_ONLY
+    [NSApp activateIgnoringOtherApps:YES];
+#endif
     [w makeKeyAndOrderFront:nil];
     [ep.video addRenderer:ep];
     return w;
@@ -1180,6 +1183,9 @@ static void run(Json &init) {
                 return bool([channel sendData:[[RTCDataBuffer alloc] initWithData:payload isBinary:YES]]);
             }
                                 target:keyTarget];
+            [NSApp activateIgnoringOtherApps:YES];
+            [w makeKeyAndOrderFront:nil];
+            [ep.viewport gainedFocus:nil];
         }
         emit({{"op", "active"}, {"control", remoteInput}, {"videoDemand", proof.demandSupported()}});
 #endif

@@ -10,8 +10,8 @@ namespace ad::input {
 // background forwarding, raw input registration, or clipboard access.
 class WinViewer {
     ViewerInput remote;
-    bool permitted = false, suspended = false, composing = false, userPaused = false;
-    static constexpr UINT toggle = 0xa000, firstShortcut = 0xa100;
+    bool permitted = false, suspended = false, composing = false;
+    static constexpr UINT firstShortcut = 0xa100;
     HMENU actions = nullptr; // Owned by the window system menu after insertion.
     void updateActions(bool active) const {
         if (!actions)
@@ -65,7 +65,7 @@ class WinViewer {
         high = 0;
         if (GetCapture() == hwnd)
             ReleaseCapture();
-        SetWindowTextW(hwnd, L"AnkiDesk · 仅查看 · F8 启用控制");
+        SetWindowTextW(hwnd, L"AnkiDesk · 远程控制");
     }
     void text(wchar_t c) {
         if (IS_HIGH_SURROGATE(c)) {
@@ -88,10 +88,8 @@ class WinViewer {
     void bind(HWND h, std::function<bool(const Frame &)> send, KeyTarget target) {
         remote.bind(std::move(send), target);
         permitted = true;
-        userPaused = false;
         auto menu = GetSystemMenu(h, FALSE);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, toggle, L"切换键鼠控制\tF8");
         installActions(menu);
         if (!suspended && GetForegroundWindow() == h && GetFocus() == h && !IsIconic(h)) {
             remote.focus(true);
@@ -113,12 +111,15 @@ class WinViewer {
     }
     void setPaste(std::function<void()> request) { pasteFiles = std::move(request); }
     void suspend(HWND hwnd, bool value) {
-        if (permitted)
+        if (permitted && value)
             pause(hwnd);
         suspended = value;
-        SetWindowTextW(hwnd, value       ? L"AnkiDesk · 数据中断，正在恢复"
-                             : permitted ? L"AnkiDesk · 仅查看 · F8 启用控制"
-                                         : L"AnkiDesk · 仅查看");
+        SetWindowTextW(hwnd, value ? L"AnkiDesk · 数据中断，正在恢复"
+                                   : L"AnkiDesk · 远程控制");
+        if (!value && permitted && GetForegroundWindow() == hwnd && GetFocus() == hwnd && !IsIconic(hwnd)) {
+            remote.focus(true);
+            updateActions(remote.canChoose());
+        }
     }
     bool good() const { return remote.good(); }
     void close() {
@@ -208,8 +209,7 @@ class WinViewer {
             return false;
         }
         if (msg == WM_SETFOCUS || (msg == WM_ACTIVATE && LOWORD(w) != WA_INACTIVE)) {
-            if (!userPaused && stable && !composing && !suspended && foreground == h && !IsIconic(h) &&
-                !remote.enabled()) {
+            if (stable && !composing && !suspended && foreground == h && !IsIconic(h) && !remote.enabled()) {
                 remote.focus(true);
                 updateActions(remote.canChoose());
                 SetWindowTextW(h, L"AnkiDesk · 远程控制");
@@ -218,22 +218,20 @@ class WinViewer {
         }
         if (foreground != h || GetFocus() != h || IsIconic(h))
             return false;
-        if ((msg == WM_KEYDOWN && w == VK_F8) || (msg == WM_SYSCOMMAND && command == toggle)) {
-            if (msg == WM_KEYDOWN && (l & (1L << 30)))
-                return true;
-            if (remote.enabled()) {
-                userPaused = true;
-                pause(h);
-            } else if (stable && !composing) {
-                userPaused = false;
-                remote.focus(true);
-                updateActions(remote.canChoose());
-                SetWindowTextW(h, L"AnkiDesk · 远程控制 · F8 切换");
-            }
-            return true;
-        }
-        if (!stable || !remote.enabled())
+        if (!stable)
             return false;
+        if (!remote.enabled()) {
+            if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN ||
+                msg == WM_MBUTTONDOWN || msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
+                if (!composing && !suspended) {
+                    remote.focus(true);
+                    updateActions(remote.canChoose());
+                    SetWindowTextW(h, L"AnkiDesk · 远程控制");
+                }
+            }
+            if (!remote.enabled())
+                return false;
+        }
         POINT p{short(LOWORD(l)), short(HIWORD(l))};
         if (msg == WM_MOUSEMOVE) {
             if (auto pt = map(viewport, p))
@@ -275,8 +273,6 @@ class WinViewer {
                 pause(h);
                 return false;
             }
-            if (w == VK_F8)
-                return true;
             if (w == VK_PROCESSKEY || w == VK_PACKET)
                 return false; // the scan field is not a physical command
             unsigned usage = winUsage((unsigned(l) >> 16) & 0x1ff);

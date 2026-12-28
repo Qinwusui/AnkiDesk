@@ -242,28 +242,28 @@ class Window {
         int w = px(76), h = px(8);
         buttons = {};
         if (toolbarExpanded) {
-            int x = px(8);
+            int x = px(10);
             auto place = [&](Tool id, int width) {
-                buttons[id] = ad::fluent::rect(x, px(6), px(width), px(30));
-                x += px(width + 5);
+                buttons[id] = ad::fluent::rect(x, px(7), px(width), px(30));
+                x += px(width + 6);
             };
             int fixed =
-                16 + 35 + 35 + (choices > 1 ? 35 : 0) + (onToggleClipboard ? 35 : 0) + (onDropFiles ? 35 : 0);
-            place(status, std::clamp(MulDiv(rc.right, 96, dpi) - fixed, 72, 184));
+                20 + 38 + 38 + (choices > 1 ? 38 : 0) + (onToggleClipboard ? 38 : 0) + (onDropFiles ? 38 : 0);
+            place(status, std::clamp(MulDiv(rc.right, 96, dpi) - fixed, 110, 200));
             if (choices > 1)
-                place(screens, 30);
+                place(screens, 32);
             if (onToggleClipboard)
-                place(clip, 30);
+                place(clip, 32);
             if (onDropFiles)
-                place(files, 30);
-            place(keys, 30);
-            place(disconnect, 30);
-            w = x + px(3);
-            h = px(42);
+                place(files, 32);
+            place(keys, 32);
+            place(disconnect, 32);
+            w = x + px(4);
+            h = px(44);
         }
         SetWindowPos(toolbar, HWND_TOP, origin.x + (rc.right - w) / 2, origin.y + px(8), w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        ad::fluent::shape(toolbar, w, h, px(toolbarExpanded ? 18 : 4), glass);
+        ad::fluent::shape(toolbar, w, h, px(toolbarExpanded ? 22 : 4), glass);
         InvalidateRect(toolbar, nullptr, FALSE);
     }
     double pinchDistance = 0;
