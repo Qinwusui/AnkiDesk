@@ -481,8 +481,12 @@ int installService(const fs::path &sourceDir, const fs::path &migrateFile) {
     {
         ScmGuard existing(OpenServiceW(scm.h, serviceName,
                                        SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_CHANGE_CONFIG));
-        if (existing)
-            stopServiceIfRunning(existing.h);
+        if (existing) {
+            if (!stopServiceIfRunning(existing.h))
+                return ERROR_SERVICE_REQUEST_TIMEOUT;
+        } else if (const DWORD error = GetLastError(); error != ERROR_SERVICE_DOES_NOT_EXIST) {
+            return int(error);
+        }
     }
 
     std::error_code ec;
@@ -570,21 +574,52 @@ int uninstallService(bool purgeData) {
     if (!isElevated())
         return 5;
     ScmGuard scm(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT));
-    if (scm) {
+    if (!scm)
+        return int(GetLastError());
+    {
         ScmGuard svc(OpenServiceW(scm.h, serviceName, SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE));
         if (svc) {
-            stopServiceIfRunning(svc.h);
-            DeleteService(svc.h);
+            if (!stopServiceIfRunning(svc.h))
+                return ERROR_SERVICE_REQUEST_TIMEOUT;
+            if (!DeleteService(svc.h))
+                return int(GetLastError());
+        } else if (const DWORD error = GetLastError(); error != ERROR_SERVICE_DOES_NOT_EXIST) {
+            return int(error);
         }
     }
-    const auto installDir = serviceInstallDirectory();
-    if (!installDir.empty())
-        removeDirectorySafe(installDir);
-    if (purgeData) {
-        const auto profileDir = serviceProfileDirectory();
-        if (!profileDir.empty())
-            removeDirectorySafe(profileDir);
+    // DeleteService only marks the entry. An open handle can keep it alive.
+    // Never delete binaries while the registration can still be queried.
+    const ULONGLONG until = GetTickCount64() + 5000;
+    for (;;) {
+        {
+            ScmGuard pending(OpenServiceW(scm.h, serviceName, SERVICE_QUERY_STATUS));
+            if (!pending) {
+                const DWORD error = GetLastError();
+                if (error == ERROR_SERVICE_DOES_NOT_EXIST)
+                    break;
+                if (error != ERROR_SERVICE_MARKED_FOR_DELETE)
+                    return int(error);
+            }
+        }
+        if (GetTickCount64() >= until)
+            return ERROR_SERVICE_MARKED_FOR_DELETE;
+        Sleep(100);
     }
+    auto removeTree = [](const fs::path &dir) -> int {
+        if (dir.empty())
+            return ERROR_PATH_NOT_FOUND;
+        std::error_code ec;
+        if (!fs::exists(dir, ec))
+            return ec.value();
+        if (!isDirNonReparse(dir))
+            return ERROR_ACCESS_DENIED;
+        fs::remove_all(dir, ec);
+        return ec.value();
+    };
+    if (int error = removeTree(serviceInstallDirectory()))
+        return error;
+    if (purgeData)
+        return removeTree(serviceProfileDirectory());
     return 0;
 }
 

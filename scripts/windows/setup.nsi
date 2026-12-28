@@ -157,17 +157,28 @@ Section "Uninstall"
   FileClose $0
   StrCmp $1 "io.github.ankidesk.desktop/${SETUP_VERSION}" +1 unsafe
 !ifndef TEST_SANDBOX
-  ; If the unattended system service is registered, elevate its removal first.
+  ; Only ERROR_SERVICE_DOES_NOT_EXIST proves that there is no service.
+  ; Failure, denied elevation or a still-registered service must preserve the client.
+  StrCpy $3 0
+  svc_check:
   System::Call 'advapi32::OpenSCManagerW(p 0, p 0, i 1) p.r0'
-  IntCmp $0 0 svc_check_done
-  System::Call 'advapi32::OpenServiceW(p r0, w "AnkiDeskService", i 4) p.r1'
-  IntCmp $1 0 svc_not_found
+  IntCmp $0 0 svc_failed
+  System::Call 'advapi32::OpenServiceW(p r0, w "AnkiDeskService", i 4) p.r1 ?e'
+  Pop $2
+  System::Call 'advapi32::CloseServiceHandle(p r0)'
+  IntCmp $1 0 svc_missing
   System::Call 'advapi32::CloseServiceHandle(p r1)'
-  System::Call 'advapi32::CloseServiceHandle(p r0)'
-  ExecShellWait "runas" "$INSTDIR\AnkiDesk.exe" "--uninstall-service"
-  Goto svc_check_done
-  svc_not_found:
-  System::Call 'advapi32::CloseServiceHandle(p r0)'
+  StrCmp $3 1 svc_failed
+  StrCpy $3 1
+  ClearErrors
+  ExecShellWait "runas" "$INSTDIR\AnkiDesk.exe" "--uninstall-service" SW_SHOWNORMAL $4
+  IfErrors svc_failed
+  StrCmp $4 0 svc_check svc_failed
+  svc_missing:
+  StrCmp $2 1060 svc_check_done
+  svc_failed:
+  SetErrorLevel 3
+  Abort "未能确认无人值守系统服务已移除，已停止卸载。请允许管理员授权并重试。"
   svc_check_done:
 !endif
   !insertmacro PrepareGuard
