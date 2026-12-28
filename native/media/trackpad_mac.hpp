@@ -87,9 +87,19 @@ class VirtualTrackpad {
         if (motion == Motion::pending) {
             // Keep the initial anchor until the dead zone is crossed. Lock the
             // gesture once chosen so a pinch cannot leak wheel events.
-            if (sample.fingers == 2 && std::abs(sample.span - old.span) >= std::max(5., old.span * .08))
-                motion = Motion::pinch;
-            else if (std::hypot(dx, dy) < 5)
+            const double move = std::hypot(dx, dy);
+            if (sample.fingers == 2) {
+                const double dspan = std::abs(sample.span - old.span);
+                const double pinchMin = std::max(12., old.span * .08);
+                if (dspan >= pinchMin && dspan >= move * .85)
+                    motion = Motion::pinch;
+                else if (move >= 12. && dspan < move * .55)
+                    motion = Motion::scroll;
+                else if (std::max(move, dspan) >= 28.)
+                    motion = dspan >= move * .75 ? Motion::pinch : Motion::scroll;
+                else
+                    return false;
+            } else if (move < 5)
                 return false;
             else if (sample.fingers == 1) {
                 motion = Motion::move;
@@ -98,7 +108,7 @@ class VirtualTrackpad {
                     drag = true;
                 }
             } else
-                motion = sample.fingers == 2 ? Motion::scroll : Motion::pan;
+                motion = Motion::pan;
         }
         previous = sample;
         if (motion == Motion::scroll) {

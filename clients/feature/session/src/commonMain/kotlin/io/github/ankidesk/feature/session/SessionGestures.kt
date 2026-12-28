@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
@@ -22,15 +23,129 @@ import kotlinx.coroutines.CancellationException
 import io.github.ankidesk.domain.device.DevicePlatform
 import io.github.ankidesk.domain.session.RemoteMouseButton
 import kotlin.math.abs
+import kotlin.math.max
 
 internal const val TOUCH_HOLD_MS = 600L
 private const val POINTER_HOLD_MS = 550L
 private const val DOUBLE_TAP_MS = 280L
+private const val DOUBLE_TAP_RADIUS_DP = 40f
 private const val MIN_SWIPE_MS = 80
 private const val MAX_SWIPE_MS = 1500
-private const val PINCH_STEP_THRESHOLD = 0.04f
-private const val PINCH_MIN_TOTAL = 0.92f
-private const val PINCH_MAX_TOTAL = 1.08f
+private const val TWO_FINGER_PINCH_MIN_SPAN_DP = 12f
+private const val TWO_FINGER_PINCH_MIN_RATIO = 0.08f
+private const val TWO_FINGER_SCROLL_MIN_PAN_DP = 12f
+private const val TWO_FINGER_TIE_BREAKER_DP = 28f
+private const val PINCH_DOMINANCE_RATIO = 0.85f
+private const val SCROLL_MAX_SPAN_RATIO = 0.55f
+private const val TIE_BREAKER_SPAN_RATIO = 0.75f
+private const val PARALLEL_COS_THRESHOLD = 0.5f
+private const val OPPOSING_COS_THRESHOLD = -0.25f
+private const val MIN_VALID_SPAN_PX = 1f
+private const val SCROLL_STEP_DP = 48f
+
+internal enum class TwoFingerGestureMode { Undecided, Scroll, Pinch }
+
+internal data class TwoFingerStep(
+    val mode: TwoFingerGestureMode,
+    val lockedNow: Boolean,
+    val centroid: Offset,
+    val scrollDelta: Offset,
+    val pinchScale: Float,
+    val pinchPan: Offset,
+)
+
+internal class TwoFingerGestureArbiter(
+    private val minSpanDeltaPx: Float,
+    private val minScrollPanPx: Float,
+    private val tieBreakerDistPx: Float,
+) {
+    private var idA: PointerId = PointerId(-1L)
+    private var idB: PointerId = PointerId(-1L)
+    private var anchorA = Offset.Zero
+    private var anchorB = Offset.Zero
+    private var anchorCentroid = Offset.Zero
+    private var anchorSpan = 0f
+    private var prevCentroid = Offset.Zero
+    private var prevSpan = 0f
+    var mode: TwoFingerGestureMode = TwoFingerGestureMode.Undecided
+        private set
+
+    fun start(firstId: PointerId, firstPos: Offset, secondId: PointerId, secondPos: Offset) {
+        idA = firstId
+        idB = secondId
+        anchorA = firstPos
+        anchorB = secondPos
+        anchorCentroid = (firstPos + secondPos) / 2f
+        anchorSpan = (firstPos - secondPos).getDistance()
+        prevCentroid = anchorCentroid
+        prevSpan = anchorSpan
+        mode = TwoFingerGestureMode.Undecided
+    }
+
+    fun matches(firstId: PointerId, secondId: PointerId): Boolean =
+        (firstId == idA && secondId == idB) || (firstId == idB && secondId == idA)
+
+    fun orderedPositions(first: PointerInputChange, second: PointerInputChange): Pair<Offset, Offset> =
+        if (first.id == idA) first.position to second.position else second.position to first.position
+
+    fun exceedsSlop(posA: Offset, posB: Offset, touchSlop: Float): Boolean =
+        (posA - anchorA).getDistance() > touchSlop || (posB - anchorB).getDistance() > touchSlop
+
+    fun update(posA: Offset, posB: Offset): TwoFingerStep {
+        val centroid = (posA + posB) / 2f
+        val span = (posA - posB).getDistance()
+        val deltaPan = centroid - prevCentroid
+        val stepScale = if (prevSpan > MIN_VALID_SPAN_PX && span > MIN_VALID_SPAN_PX) span / prevSpan else 1f
+        prevCentroid = centroid
+        prevSpan = span
+        if (mode == TwoFingerGestureMode.Undecided) {
+            val da = posA - anchorA
+            val db = posB - anchorB
+            val centroidDelta = centroid - anchorCentroid
+            val centroidDist = centroidDelta.getDistance()
+            val spanDelta = abs(span - anchorSpan)
+            val pinchThreshold = max(minSpanDeltaPx, anchorSpan * TWO_FINGER_PINCH_MIN_RATIO)
+            val lenProd = da.getDistance() * db.getDistance()
+            val cos = if (lenProd > 0f) (da.x * db.x + da.y * db.y) / lenProd else 0f
+            val parallel = lenProd > 0f && cos >= PARALLEL_COS_THRESHOLD
+            val opposing = lenProd > 0f && cos <= OPPOSING_COS_THRESHOLD
+            val next =
+                when {
+                    spanDelta >= pinchThreshold && (spanDelta >= centroidDist * PINCH_DOMINANCE_RATIO || opposing) -> {
+                        TwoFingerGestureMode.Pinch
+                    }
+
+                    centroidDist >= minScrollPanPx &&
+                        spanDelta < centroidDist * SCROLL_MAX_SPAN_RATIO &&
+                        (parallel || spanDelta < pinchThreshold) -> {
+                        TwoFingerGestureMode.Scroll
+                    }
+
+                    max(centroidDist, spanDelta) >= tieBreakerDistPx -> {
+                        if (spanDelta >= centroidDist * TIE_BREAKER_SPAN_RATIO) TwoFingerGestureMode.Pinch else TwoFingerGestureMode.Scroll
+                    }
+
+                    else -> {
+                        TwoFingerGestureMode.Undecided
+                    }
+                }
+            if (next == TwoFingerGestureMode.Undecided) {
+                return TwoFingerStep(TwoFingerGestureMode.Undecided, false, centroid, Offset.Zero, 1f, Offset.Zero)
+            }
+            mode = next
+            return if (next == TwoFingerGestureMode.Scroll) {
+                TwoFingerStep(next, true, centroid, centroidDelta, 1f, Offset.Zero)
+            } else {
+                TwoFingerStep(next, true, centroid, Offset.Zero, stepScale, deltaPan)
+            }
+        }
+        return if (mode == TwoFingerGestureMode.Scroll) {
+            TwoFingerStep(mode, false, centroid, deltaPan, 1f, Offset.Zero)
+        } else {
+            TwoFingerStep(mode, false, centroid, Offset.Zero, stepScale, deltaPan)
+        }
+    }
+}
 
 internal data class ViewportGeometry(
     val fit: VideoViewport,
@@ -240,7 +355,14 @@ internal fun Modifier.fullScreenPointerInput(
     pointerInput(key) {
         var lastTapTime = 0L
         var lastTapPos = Offset.Unspecified
-        val doubleTapRadius = 40.dp.toPx()
+        val doubleTapRadius = DOUBLE_TAP_RADIUS_DP.dp.toPx()
+        val scrollStepPx = SCROLL_STEP_DP.dp.toPx()
+        val arbiter =
+            TwoFingerGestureArbiter(
+                minSpanDeltaPx = TWO_FINGER_PINCH_MIN_SPAN_DP.dp.toPx(),
+                minScrollPanPx = TWO_FINGER_SCROLL_MIN_PAN_DP.dp.toPx(),
+                tieBreakerDistPx = TWO_FINGER_TIE_BREAKER_DP.dp.toPx(),
+            )
         awaitEachGesture {
             val first = awaitFirstDown(requireUnconsumed = false)
             if (first.type != PointerType.Touch && first.type != PointerType.Unknown) return@awaitEachGesture
@@ -251,13 +373,15 @@ internal fun Modifier.fullScreenPointerInput(
                     first.uptimeMillis - lastTapTime <= DOUBLE_TAP_MS &&
                     (first.position - lastTapPos).getDistance() <= doubleTapRadius
             var moved = false
-            var fingers = 1
+            var maxFingers = 1
             var endTime = first.uptimeMillis
             var endPos = first.position
             var cancelled = false
             var dragging = false
-            var pinching = false
-            var cumulativeZoom = 1f
+            var multiTouchStarted = false
+            var multiTouchFinishing = false
+            var threeFingerPanning = false
+            var arbiterActive = false
             var transform = initialState.transform
 
             fun sendPad(action: SessionIntent.TrackpadAction) = onIntent(SessionIntent.TrackpadInput(action, rev))
@@ -269,55 +393,116 @@ internal fun Modifier.fullScreenPointerInput(
                         cancelled = true
                         break
                     }
-                    val pressedCount = touches.count { it.pressed }
-                    fingers = maxOf(fingers, pressedCount)
-                    touches.firstOrNull()?.let {
-                        endPos = it.position
-                        endTime = it.uptimeMillis
-                        moved = moved || (it.position - first.position).getDistance() > viewConfiguration.touchSlop
-                    }
-                    val pan = event.calculatePan()
-                    val zoom = event.calculateZoom()
+                    val pressedTouches = touches.filter { it.pressed }
+                    val pressedCount = pressedTouches.size
+                    maxFingers = maxOf(maxFingers, pressedCount)
                     when {
-                        fingers >= 3 && moved -> {
-                            val centroid = event.calculateCentroid(useCurrent = false).takeIf { it != Offset.Unspecified } ?: first.position
-                            val g = geometry()
-                            transform =
-                                SessionViewTransform.gesture(
-                                    transform,
-                                    g.fit,
-                                    g.size.width.toFloat(),
-                                    g.size.height.toFloat(),
-                                    centroid.x,
-                                    centroid.y,
-                                    1f,
-                                    pan.x,
-                                    pan.y,
-                                    g.bottomInset,
-                                )
-                            onIntent(SessionIntent.TransformView(transform, rev))
-                        }
-
-                        fingers == 2 && moved -> {
-                            cumulativeZoom *= zoom
-                            if (!pinching && (abs(zoom - 1f) > PINCH_STEP_THRESHOLD || cumulativeZoom !in PINCH_MIN_TOTAL..PINCH_MAX_TOTAL)) {
-                                pinching = true
+                        pressedCount >= 3 -> {
+                            if (dragging) {
+                                sendPad(SessionIntent.SetTrackpadDragging(false))
+                                dragging = false
                             }
-                            if (pinching) {
-                                transform = transformedImage(event, first.position, geometry(), transform)
+                            multiTouchStarted = true
+                            if (!arbiterActive || arbiter.mode == TwoFingerGestureMode.Undecided) {
+                                threeFingerPanning = true
+                                moved = true
+                                val pan = event.calculatePan()
+                                val centroid =
+                                    event.calculateCentroid(useCurrent = false).takeIf { it != Offset.Unspecified }
+                                        ?: first.position
+                                val g = geometry()
+                                transform =
+                                    SessionViewTransform.gesture(
+                                        transform,
+                                        g.fit,
+                                        g.size.width.toFloat(),
+                                        g.size.height.toFloat(),
+                                        centroid.x,
+                                        centroid.y,
+                                        1f,
+                                        pan.x,
+                                        pan.y,
+                                        g.bottomInset,
+                                    )
                                 onIntent(SessionIntent.TransformView(transform, rev))
-                            } else {
-                                sendPad(SessionIntent.TrackpadScroll(pan.x / 48.dp.toPx(), pan.y / 48.dp.toPx()))
                             }
                         }
 
-                        fingers == 1 && moved -> {
-                            if (isDoubleTapCandidate && !dragging) {
-                                dragging = true
-                                sendPad(SessionIntent.SetTrackpadDragging(true))
+                        pressedCount == 2 && !threeFingerPanning && !multiTouchFinishing -> {
+                            if (dragging) {
+                                sendPad(SessionIntent.SetTrackpadDragging(false))
+                                dragging = false
                             }
-                            if (size.width > 0 && size.height > 0) {
-                                sendPad(SessionIntent.TrackpadMove(pan.x / size.width, pan.y / size.height))
+                            multiTouchStarted = true
+                            val t0 = pressedTouches[0]
+                            val t1 = pressedTouches[1]
+                            if (!arbiterActive || !arbiter.matches(t0.id, t1.id)) {
+                                arbiter.start(t0.id, t0.position, t1.id, t1.position)
+                                arbiterActive = true
+                            } else {
+                                val (posA, posB) = arbiter.orderedPositions(t0, t1)
+                                if (arbiter.exceedsSlop(posA, posB, viewConfiguration.touchSlop)) {
+                                    moved = true
+                                }
+                                val step = arbiter.update(posA, posB)
+                                when (step.mode) {
+                                    TwoFingerGestureMode.Pinch -> {
+                                        moved = true
+                                        val g = geometry()
+                                        transform =
+                                            SessionViewTransform.gesture(
+                                                transform,
+                                                g.fit,
+                                                g.size.width.toFloat(),
+                                                g.size.height.toFloat(),
+                                                step.centroid.x,
+                                                step.centroid.y,
+                                                step.pinchScale,
+                                                step.pinchPan.x,
+                                                step.pinchPan.y,
+                                                g.bottomInset,
+                                            )
+                                        onIntent(SessionIntent.TransformView(transform, rev))
+                                    }
+
+                                    TwoFingerGestureMode.Scroll -> {
+                                        moved = true
+                                        if (step.scrollDelta != Offset.Zero) {
+                                            sendPad(
+                                                SessionIntent.TrackpadScroll(
+                                                    step.scrollDelta.x / scrollStepPx,
+                                                    step.scrollDelta.y / scrollStepPx,
+                                                ),
+                                            )
+                                        }
+                                    }
+
+                                    TwoFingerGestureMode.Undecided -> {}
+                                }
+                            }
+                        }
+
+                        multiTouchStarted && pressedCount < 2 -> {
+                            multiTouchFinishing = true
+                            if ((arbiterActive && arbiter.mode != TwoFingerGestureMode.Undecided) || threeFingerPanning) {
+                                moved = true
+                            }
+                        }
+
+                        !multiTouchStarted && pressedCount == 1 -> {
+                            val active = pressedTouches[0]
+                            endPos = active.position
+                            endTime = active.uptimeMillis
+                            moved = moved || (active.position - first.position).getDistance() > viewConfiguration.touchSlop
+                            if (moved) {
+                                val pan = event.calculatePan()
+                                if (isDoubleTapCandidate && !dragging) {
+                                    dragging = true
+                                    sendPad(SessionIntent.SetTrackpadDragging(true))
+                                }
+                                if (size.width > 0 && size.height > 0) {
+                                    sendPad(SessionIntent.TrackpadMove(pan.x / size.width, pan.y / size.height))
+                                }
                             }
                         }
                     }
@@ -328,7 +513,7 @@ internal fun Modifier.fullScreenPointerInput(
                     lastTapTime = 0L
                     lastTapPos = Offset.Unspecified
                 } else if (!moved && !cancelled) {
-                    if (fingers >= 2 || endTime - first.uptimeMillis >= POINTER_HOLD_MS) {
+                    if (maxFingers >= 2 || endTime - first.uptimeMillis >= POINTER_HOLD_MS) {
                         sendPad(SessionIntent.TrackpadSecondaryTap)
                         lastTapTime = 0L
                         lastTapPos = Offset.Unspecified

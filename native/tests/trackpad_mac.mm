@@ -173,6 +173,24 @@ int main() {
         sample(2, 400, 300, 400, 9.1);
         sample(0, 0, 0, 0, 9.2);
         assert(video.frame.size.width == 1600 && events.empty());
+        // One-finger-anchored pinch must stay pending until span dominates, then zoom with zero wheel events.
+        const auto anchoredStartW = video.frame.size.width;
+        sample(2, 400, 300, 200, 9.3, true);
+        sample(2, 407, 300, 214, 9.35);
+        assert(video.frame.size.width == anchoredStartW && events.empty());
+        sample(2, 420, 300, 240, 9.4);
+        sample(0, 0, 0, 0, 9.45);
+        assert(video.frame.size.width > anchoredStartW && events.empty());
+        // Two-finger scroll with moderate span drift locks to wheel with zero zoom change.
+        const auto scrollStartW = video.frame.size.width;
+        sample(2, 400, 300, 200, 9.5, true);
+        sample(2, 400, 324, 210, 9.55);
+        sample(2, 400, 372, 232, 9.6);
+        sample(0, 0, 0, 0, 9.65);
+        assert(video.frame.size.width == scrollStartW && !events.empty());
+        for (const auto &ev : events)
+            assert(std::holds_alternative<i::Wheel>(ev));
+        events.clear();
         auto x = video.frame.origin.x;
         sample(3, 100, 100, 0, 10, true);
         sample(3, 200, 100, 0, 10.1);
